@@ -69,7 +69,8 @@ function isLandingHost(hostname) {
 async function main() {
   await initDatabase();
   await refreshRuntimeConfig();
-  const accessKeyStore = createAccessKeyStore();
+  const accessKeyStore = createAccessKeyStore({ tcpAllowedPorts: runtimeConfig.tcpAllowedPorts,
+    getTcpBindings: () => tunnelManager.getTcpBindings() });
   const allowSharedToken = process.env.ALLOW_SHARED_TUNNEL_TOKEN === 'true';
   runtimeConfig.sharedTunnelTokenEnabled = allowSharedToken;
 
@@ -95,7 +96,7 @@ async function main() {
     console.warn('[Dashboard] WARNING: This installation uses a legacy password hash. Sign in and rotate it before 2027-01-01 UTC; legacy hash sign-in is disabled after that date.');
   }
 
-  const tunnelManager = new TunnelManager(runtimeConfig);
+  const tunnelManager = new TunnelManager(runtimeConfig, accessKeyStore);
 
   const wsServer = http.createServer((req, res) => {
     res.writeHead(426, { 'Content-Type': 'text/plain' });

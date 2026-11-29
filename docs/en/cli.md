@@ -33,6 +33,7 @@ node ptunnel.js http 3000
 node ptunnel.js tcp 22
 node ptunnel.js http 192.168.1.50:80
 node ptunnel.js http localhost:3000 --domain apps.example.com
+node ptunnel.js http 3000 --domain apps.example.com --subdomain my-app
 node ptunnel.js http 3000 --domain demo.example.net --root
 node ptunnel.js status
 node ptunnel.js reset
@@ -44,7 +45,7 @@ With no arguments, the wizard sets up a new profile or resumes the last tunnel. 
 
 Targets can be a port, `host:port`, or a supported local HTTP URL. Bracket IPv6 addresses, for example `[::1]:3000`. The target must be reachable from the client machine. HTTP forwards plain HTTP locally; raw TCP preserves the service's bytes. There is no UDP or application-WebSocket passthrough.
 
-`--domain` chooses an administrator-enabled publish domain. `--root` requests its exact hostname, which must explicitly allow root publishing. Otherwise the server assigns a subdomain. Names are reserved to the authenticated key owner and stable tunnel profile, not just an arbitrary client-supplied ID. Changing a target can produce a different profile and address.
+`--domain` chooses an administrator-enabled publish domain. For HTTP, `--subdomain my-app` requests a custom name under that domain, such as `my-app.apps.example.com`. `--root` requests its exact hostname, which must explicitly allow root publishing. With neither flag, the server assigns a subdomain. Names are reserved to the authenticated key owner and stable tunnel profile, not just an arbitrary client-supplied ID. Changing a target can produce a different profile and address.
 
 For unattended initial configuration:
 

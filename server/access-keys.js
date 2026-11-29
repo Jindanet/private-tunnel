@@ -1,6 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { parseTcpAllowedPorts, publicTcpPorts } = require('./tcp-ports');
 
 const ID_PATTERN = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 const TOKEN_PATTERN = /^ptk_([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})_[A-Za-z0-9_-]{43}$/;
@@ -28,7 +29,25 @@ function isTimestamp(value) {
 
 function publicKey(key) {
   return { id: key.id, name: key.name, createdAt: key.createdAt, rotatedAt: key.rotatedAt, revokedAt: key.revokedAt,
+    ...(key.tcpPorts ? { tcpPorts: [...key.tcpPorts] } : {}),
     ...(key.type === 'device' ? { type: 'device', visitorAuth: key.visitorAuth !== false } : {}) };
+}
+
+function indexTcpPorts(keys) {
+  const owners = new Map();
+  for (const key of keys) {
+    if (key.tcpPorts === undefined) continue;
+    if (!Array.isArray(key.tcpPorts) || key.type === 'device') {
+      throw new Error('Client access key registry is invalid. Restore a valid registry before starting.');
+    }
+    for (const port of key.tcpPorts) {
+      if (!Number.isInteger(port) || port < 1024 || port > 65535 || owners.has(port)) {
+        throw new Error('Client access key registry is invalid. Restore a valid registry before starting.');
+      }
+      owners.set(port, key.id);
+    }
+  }
+  return owners;
 }
 
 function hashToken(token) {
@@ -45,7 +64,7 @@ function readRegistry(filePath, fileSystem) {
   let data;
   try { data = JSON.parse(raw); }
   catch { throw new Error('Client access key registry is invalid. Restore a valid registry before starting.'); }
-  const allowedFields = ['id', 'name', 'tokenHash', 'createdAt', 'rotatedAt', 'revokedAt', 'type', 'visitorTokenHash', 'visitorAuth'];
+  const allowedFields = ['id', 'name', 'tokenHash', 'createdAt', 'rotatedAt', 'revokedAt', 'type', 'visitorTokenHash', 'visitorAuth', 'tcpPorts'];
   const ids = new Set();
   if (!data || typeof data !== 'object' || Array.isArray(data) || data.version !== 1
     || Object.keys(data).some((field) => !['version', 'keys'].includes(field))
@@ -71,12 +90,15 @@ function readRegistry(filePath, fileSystem) {
 
 // One store owns the registry in one server process. Only successful atomic writes
 // replace the authenticated in-memory state; callers never receive stored hashes.
-function createAccessKeyStore({ filePath, dataDir, fileSystem = fs } = {}) {
+function createAccessKeyStore({ filePath, dataDir, fileSystem = fs, tcpAllowedPorts, getTcpBindings = () => [] } = {}) {
   const registryPath = path.resolve(filePath || path.join(dataDir || process.env.DATA_DIR || path.join(__dirname, '..', 'data'), 'client-keys.json'));
   let keys = readRegistry(registryPath, fileSystem);
+  let tcpPortOwners = indexTcpPorts(keys);
+  const allowedRanges = parseTcpAllowedPorts(tcpAllowedPorts);
   let mutationQueue = Promise.resolve();
 
   function persist(nextKeys) {
+    const nextOwners = indexTcpPorts(nextKeys);
     const directory = path.dirname(registryPath);
     fileSystem.mkdirSync(directory, { recursive: true, mode: 0o700 });
     if (process.platform !== 'win32') fileSystem.chmodSync(directory, 0o700);
@@ -95,6 +117,7 @@ function createAccessKeyStore({ filePath, dataDir, fileSystem = fs } = {}) {
       throw error;
     }
     keys = nextKeys;
+    tcpPortOwners = nextOwners;
   }
 
   function mutate(operation) {
@@ -103,15 +126,46 @@ function createAccessKeyStore({ filePath, dataDir, fileSystem = fs } = {}) {
     return result;
   }
 
-  function issue(name, { type = 'desktop', visitorAuth = true } = {}) {
+  function assignTcpPorts(key, count) {
+    if (count !== null && (!Number.isInteger(count) || count < 0 || count > 64512)) {
+      throw inputError('Enter a TCP port count from 0 to 64512, or choose Dynamic.');
+    }
+    const current = key.tcpPorts || [];
+    if (count === key.tcpPorts?.length || (count === null && key.tcpPorts === undefined)) return;
+    const bindings = [...getTcpBindings()];
+    const inUse = new Set(bindings.filter((binding) => binding.keyId === key.id).map((binding) => binding.port));
+    if (inUse.size && (count === null || count < inUse.size || [...inUse].some((port) => !current.includes(port)))) {
+      throw inputError('Stop the active TCP tunnels for this key before changing its port policy.');
+    }
+    if (count === null) { delete key.tcpPorts; return; }
+
+    const ports = current.slice();
+    if (ports.length > count) {
+      for (let index = ports.length - 1; index >= 0 && ports.length > count; index--) {
+        if (!inUse.has(ports[index])) ports.splice(index, 1);
+      }
+    } else if (ports.length < count) {
+      const blocked = new Set([...tcpPortOwners.keys(), ...bindings.map((binding) => binding.port)]);
+      for (const port of publicTcpPorts(allowedRanges)) {
+        if (!blocked.has(port)) ports.push(port);
+        if (ports.length === count) break;
+      }
+      if (ports.length !== count) throw inputError('There are not enough free TCP ports to reserve that count.');
+    }
+    key.tcpPorts = ports;
+  }
+
+  function issue(name, { type = 'desktop', visitorAuth = true, tcpPortCount = null } = {}) {
     return mutate(() => {
       if (!['desktop', 'device'].includes(type)) throw inputError('Invalid client key type.');
+      if (type === 'device' && tcpPortCount !== null) throw inputError('TCP port policies are only available for Desktop / CLI keys.');
       if (typeof visitorAuth !== 'boolean' || type !== 'device' && !visitorAuth) throw inputError('Invalid device visitor authentication setting.');
       const checkedName = validateName(name);
       if (keys.length >= MAX_KEYS) throw inputError('The client key registry is full.');
       const id = crypto.randomUUID();
       const token = `ptk_${id}_${crypto.randomBytes(32).toString('base64url')}`;
       const key = { id, name: checkedName, tokenHash: hashToken(token), createdAt: new Date().toISOString(), rotatedAt: null, revokedAt: null };
+      assignTcpPorts(key, tcpPortCount);
       const visitorToken = type === 'device' ? `ptv_${crypto.randomBytes(32).toString('base64url')}` : null;
       if (visitorToken) Object.assign(key, { type: 'device', visitorTokenHash: hashToken(visitorToken) });
       if (type === 'device' && !visitorAuth) key.visitorAuth = false;
@@ -129,6 +183,23 @@ function createAccessKeyStore({ filePath, dataDir, fileSystem = fs } = {}) {
       const revoked = { ...key, revokedAt: new Date().toISOString() };
       persist(keys.map((item) => item.id === id ? revoked : item));
       return publicKey(revoked);
+    });
+  }
+
+  function releaseRevokedTcpPorts(id) {
+    return mutate(() => {
+      validateId(id);
+      const key = keys.find((item) => item.id === id);
+      if (!key) return null;
+      if (!key.revokedAt) throw inputError('Only revoked client keys can release TCP ports here.');
+      if (!key.tcpPorts?.length) return publicKey(key);
+      if ([...getTcpBindings()].some((binding) => binding.keyId === id)) {
+        throw inputError('Wait for the revoked key to disconnect before releasing its TCP ports.');
+      }
+      const next = { ...key };
+      delete next.tcpPorts;
+      persist(keys.map((item) => item.id === id ? next : item));
+      return publicKey(next);
     });
   }
 
@@ -179,7 +250,26 @@ function createAccessKeyStore({ filePath, dataDir, fileSystem = fs } = {}) {
       return publicKey(next);
     });
   }
-  return { list: () => keys.map(publicKey), issue, revoke, rotate, authenticate, authenticateVisitor, authorizeVisitor, setVisitorAuth };
+  function setTcpPortCount(id, count) {
+    return mutate(() => {
+      validateId(id);
+      const key = keys.find((item) => item.id === id);
+      if (!key) return null;
+      if (key.type === 'device' || key.revokedAt) throw inputError('TCP port policies are only available for active Desktop / CLI keys.');
+      const next = { ...key };
+      assignTcpPorts(next, count);
+      if (next.tcpPorts !== key.tcpPorts) persist(keys.map((item) => item.id === id ? next : item));
+      return publicKey(next);
+    });
+  }
+
+  function getTcpPorts(id) {
+    const key = keys.find((item) => item.id === id);
+    return key && !key.revokedAt ? (key.tcpPorts ?? null) : [];
+  }
+
+  return { list: () => keys.map(publicKey), issue, revoke, releaseRevokedTcpPorts, rotate, authenticate, authenticateVisitor, authorizeVisitor,
+    setVisitorAuth, setTcpPortCount, getTcpPorts, getTcpPortOwner: (port) => tcpPortOwners.get(port) };
 }
 
 module.exports = { createAccessKeyStore };

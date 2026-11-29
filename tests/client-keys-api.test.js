@@ -70,11 +70,12 @@ test('client key administration requires the current admin session and reveals s
   assert.equal((await request(keysPath, { method: 'POST', body: '[]', headers: jsonHeaders })).status, 400);
   assert.deepEqual(store.list(), []);
 
-  const aliceResponse = await post(keysPath, { name: 'Alice' });
+  const aliceResponse = await post(keysPath, { name: 'Alice', tcpPortCount: 6 });
   assert.equal(aliceResponse.status, 201);
   assert.equal(aliceResponse.headers['cache-control'], 'no-store');
   const alice = aliceResponse.data;
   assert.equal(alice.key.name, 'Alice');
+  assert.deepEqual(alice.key.tcpPorts, [30000, 30001, 30002, 30003, 30004, 30005]);
   assert.equal(store.authenticate(alice.token).id, alice.key.id);
   const bob = (await post(keysPath, { name: 'Bob' })).data;
   const listing = await request(keysPath, { headers: { cookie } });
@@ -83,6 +84,15 @@ test('client key administration requires the current admin session and reveals s
   assert.doesNotMatch(listing.text, /tokenHash|"token"/);
   assert.equal(listing.text.includes(alice.token), false);
   assert.equal(fs.readFileSync(filePath, 'utf8').includes(alice.token), false);
+  const tcpPath = keysPath + '/' + alice.key.id + '/tcp-ports';
+  assert.equal((await post(tcpPath, { tcpPortCount: 2 }, { cookie: '' })).status, 401);
+  assert.equal((await post(tcpPath, { tcpPortCount: 2 }, { origin: 'http://evil.example.test' })).status, 403);
+  assert.equal((await post(tcpPath, {})).status, 400);
+  const resized = await post(tcpPath, { tcpPortCount: 2 });
+  assert.equal(resized.status, 200);
+  assert.deepEqual(resized.data.key.tcpPorts, [30000, 30001]);
+  assert.doesNotMatch(resized.text, /tokenHash|"token"/);
+  assert.deepEqual(retired, []);
 
   const rotatePath = `${keysPath}/${alice.key.id}/rotate`;
   assert.equal((await post(rotatePath, {}, { origin: 'http://evil.example.test' })).status, 403);
@@ -107,9 +117,21 @@ test('client key administration requires the current admin session and reveals s
   const revoked = await post(`${keysPath}/${alice.key.id}/revoke`, {});
   assert.equal(revoked.status, 200);
   assert.ok(revoked.data.key.revokedAt);
+  assert.deepEqual(revoked.data.key.tcpPorts, [30000, 30001]);
   assert.doesNotMatch(revoked.text, /tokenHash|"token"/);
   assert.equal(store.authenticate(rotation.data.token), null);
   assert.equal(createAccessKeyStore({ filePath }).authenticate(rotation.data.token), null);
+  assert.deepEqual(retired, [alice.key.id, alice.key.id]);
+  const releasePath = `${keysPath}/${alice.key.id}/release-tcp-ports`;
+  assert.equal((await post(releasePath, {}, { cookie: '' })).status, 401);
+  assert.equal((await post(releasePath, {}, { origin: 'http://evil.example.test' })).status, 403);
+  assert.equal(store.getTcpPortOwner(30000), alice.key.id);
+  const released = await post(releasePath, {});
+  assert.equal(released.status, 200);
+  assert.equal(released.data.key.tcpPorts, undefined);
+  assert.equal(released.data.key.revokedAt, revoked.data.key.revokedAt);
+  assert.doesNotMatch(released.text, /tokenHash|"token"/);
+  assert.equal(store.getTcpPortOwner(30000), undefined);
   assert.deepEqual(retired, [alice.key.id, alice.key.id]);
   assert.equal((await post(`${keysPath}/${crypto.randomUUID()}/revoke`, {})).status, 404);
   assert.equal((await post(`${keysPath}/invalid/revoke`, {})).status, 400);

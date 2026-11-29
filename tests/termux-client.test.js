@@ -150,7 +150,13 @@ test('standalone help, setup flags, status and reset work without any dependenci
   assert.match(status.stdout, /saved, hidden/);
   assert.ok(!status.stdout.includes(TOKEN));
   const prior = fs.readFileSync(f.config, 'utf8');
-  for (const args of [['http', '3000junk'], ['tcp', '25565', '--root'], ['--server', 'other.example.com', 'http', '3000']]) {
+  for (const args of [
+    ['http', '3000junk'], ['tcp', '25565', '--root'], ['--server', 'other.example.com', 'http', '3000'],
+    ['http', '3000', '--subdomain', 'a.example.com'], ['http', '3000', '--subdomain', '  '],
+    ['http', '3000', '--root', '--subdomain', 'my-app'], ['tcp', '25565', '--subdomain', 'my-app'],
+    ['setup', '--subdomain', 'my-app'], ['startup', 'status', '--subdomain', 'my-app'], ['--subdomain', 'my-app'],
+    ['http', '3000', '--public-port', '30001'], ['tcp', '22', '--public-port', '1023'],
+  ]) {
     assert.equal(run(args).status, 1);
     assert.equal(fs.readFileSync(f.config, 'utf8'), prior);
   }
@@ -231,8 +237,10 @@ async function exchange(t, f, type, localPort, args) {
             assert.equal(message.localPort, localPort);
             assert.ok(message.dataTransportVersions.includes(4));
             v4.selectTransport(socket, 4, { isServer: true });
+            const tcpPort = message.requestedTcpPort || 30000;
             v4.sendControl(socket, { type: MSG.TUNNEL_ASSIGNED, dataTransportVersion: 4, tunnelType: type,
-              subdomain: 'termux', url: type === 'http' ? 'https://termux.apps.example.com' : 'example.com:30000' });
+              subdomain: 'termux', url: type === 'http' ? 'https://termux.apps.example.com' : 'example.com:' + tcpPort,
+              ...(type === 'tcp' ? { tcpPort, tcpPortReserved: Boolean(message.requestedTcpPort) } : {}) });
             if (type === 'http') {
               v4.sendControl(socket, { type: MSG.REQUEST_START, requestId: id, method: 'POST', path: '/termux',
                 headers: { 'content-length': payload.length, 'content-type': 'application/octet-stream' } });
@@ -265,7 +273,7 @@ async function exchange(t, f, type, localPort, args) {
   peer.close(4001, 'Revoked');
   assert.equal((await deadline(exited))[0], 1);
   assert.match(output, /setup/);
-  return opened.clientId;
+  return opened;
 }
 
 test('standalone file forwards v4 HTTP and TCP and resumes the last tunnel with no arguments', { timeout: 30000 }, async (t) => {
@@ -281,9 +289,17 @@ test('standalone file forwards v4 HTTP and TCP and resumes the last tunnel with 
   });
   const webPort = await listen(web), tcpPort = await listen(tcp);
   saveConfig(f.config, { clientId: crypto.randomUUID() });
-  const first = await exchange(t, f, 'http', webPort, ['http', `127.0.0.1:${webPort}`]);
-  assert.equal(await exchange(t, f, 'http', webPort, []), first);
-  const tcpId = await exchange(t, f, 'tcp', tcpPort, ['tcp', `127.0.0.1:${tcpPort}`]);
-  assert.notEqual(tcpId, first);
-  assert.equal(await exchange(t, f, 'tcp', tcpPort, []), tcpId);
+  const first = await exchange(t, f, 'http', webPort, ['http', `127.0.0.1:${webPort}`, '--domain', 'apps.example.com', '--subdomain', 'My-App']);
+  for (const opened of [first, await exchange(t, f, 'http', webPort, [])]) {
+    assert.equal(opened.publishDomain, 'apps.example.com');
+    assert.equal(opened.publishMode, 'subdomain');
+    assert.equal(opened.desiredSubdomain, 'my-app');
+    assert.equal(opened.clientId, first.clientId);
+  }
+  const rawTcp = await exchange(t, f, 'tcp', tcpPort, ['tcp', `127.0.0.1:${tcpPort}`, '--public-port', '30001']);
+  assert.equal(rawTcp.requestedTcpPort, 30001);
+  assert.notEqual(rawTcp.clientId, first.clientId);
+  const resumedTcp = await exchange(t, f, 'tcp', tcpPort, []);
+  assert.equal(resumedTcp.clientId, rawTcp.clientId);
+  assert.equal(resumedTcp.requestedTcpPort, 30001);
 });

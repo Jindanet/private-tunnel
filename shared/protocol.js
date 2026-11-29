@@ -25,6 +25,16 @@ const FRAME_RESPONSE_BODY = 0x02;
 const FRAME_TCP_DATA = 0x03;
 const MAX_BUFFERED_BYTES = 8 * 1024 * 1024;
 
+function parsePublicTcpPort(value) {
+  if (value == null || value === '') return null;
+  const text = ['string', 'number'].includes(typeof value) ? String(value) : '';
+  const port = Number(text);
+  if (!/^\d{4,5}$/.test(text) || port < 1024 || port > 65535) {
+    throw new Error('Public TCP port must be a whole number from 1024 to 65535.');
+  }
+  return port;
+}
+
 function generateRequestId() {
   return crypto.randomUUID();
 }
@@ -85,6 +95,7 @@ function writeBounded(destination, chunk) {
 }
 
 module.exports = {
+  parsePublicTcpPort,
   PROTOCOL_VERSION,
   MSG,
   FRAME_REQUEST_BODY,

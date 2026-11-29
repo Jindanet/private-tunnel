@@ -8,6 +8,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
 const { requireSecureServerWebSocketUrl } = require('./server-url');
+const { parsePublicTcpPort } = require('../shared/protocol');
 // A CLI launched from PowerShell 7 can inherit its incompatible module path.
 // These helpers deliberately use Windows PowerShell's own built-in modules.
 const WINDOWS_POWERSHELL_INIT = "$env:PSModulePath = $PSHOME + '\\Modules'; ";
@@ -50,9 +51,12 @@ function validateProfile(profile) {
   if (typeof profile.clientId !== 'string' || !profile.clientId || profile.clientId.length > 190) throw new Error('A saved client identity is required.');
   const localHost = String(profile.localHost || 'localhost');
   if (/[\x00-\x20\x7f]/.test(localHost) || localHost.length > 253) throw new Error('Invalid local host.');
+  const publicPort = parsePublicTcpPort(profile.publicPort);
+  if (publicPort && profile.tunnelType !== 'tcp') throw new Error('A public TCP port requires a TCP tunnel.');
   return { serverUrl, token: profile.token, clientId: profile.clientId, tunnelType: profile.tunnelType,
     localHost, localPort: profile.localPort, publishDomain: String(profile.publishDomain || ''),
-    publishMode: profile.publishMode === 'root' ? 'root' : 'subdomain', desiredSubdomain: String(profile.desiredSubdomain || '') };
+    publishMode: profile.publishMode === 'root' ? 'root' : 'subdomain', desiredSubdomain: String(profile.desiredSubdomain || ''),
+    ...(publicPort ? { publicPort } : {}) };
 }
 
 function createStartupManager({ configPath, channel = 'cli', platform = process.platform, env = process.env,

@@ -28,6 +28,7 @@ const I18N = {
     tcpType: 'Game or TCP app', tcpTypeDesc: 'Minecraft Java, SSH or database', fieldLocalPort: 'Local address or port',
     placeholderPort: 'localhost:3000 or 3000', portHint: 'Paste your http://localhost address, or enter its port number.',
     fieldTcpPort: 'Game or app port', placeholderTcpPort: 'For example, 25565', tcpPortHint: 'Use the port from your game or app settings. Minecraft Java usually uses 25565.',
+    fieldPublicTcpPort: 'Public TCP port', publicTcpPortHint: 'Use a port reserved for your access key.',
     fieldTunnelName: 'Name (optional)', placeholderTunnelName: 'For example, My website',
     advancedOptions: 'Name & custom address (optional)', advancedHint: 'The server chooses a public address when these fields are empty.',
     fieldPublishDomain: 'Public domain', placeholderPublishDomain: 'example.com (leave empty for automatic)',
@@ -110,6 +111,7 @@ const I18N = {
     tcpType: 'เกมหรือแอป TCP', tcpTypeDesc: 'Minecraft Java, SSH หรือฐานข้อมูล', fieldLocalPort: 'ที่อยู่ในเครื่อง หรือหมายเลขพอร์ต',
     placeholderPort: 'localhost:3000 หรือ 3000', portHint: 'วางที่อยู่ http://localhost ของเว็บ หรือกรอกเฉพาะหมายเลขพอร์ต',
     fieldTcpPort: 'พอร์ตของเกมหรือแอป', placeholderTcpPort: 'เช่น 25565', tcpPortHint: 'ใช้พอร์ตที่ตั้งไว้ในเกมหรือแอป โดย Minecraft Java มักใช้ 25565',
+    fieldPublicTcpPort: 'พอร์ต TCP สาธารณะ', publicTcpPortHint: 'ใช้พอร์ตที่จองไว้ให้รหัสเชื่อมต่อของคุณ',
     fieldTunnelName: 'ชื่อบริการ (ไม่จำเป็น)', placeholderTunnelName: 'เช่น เว็บไซต์ของฉัน',
     advancedOptions: 'ชื่อและที่อยู่แบบกำหนดเอง (ไม่จำเป็น)', advancedHint: 'ปล่อยว่างเพื่อให้เซิร์ฟเวอร์เลือกที่อยู่ให้อัตโนมัติ',
     fieldPublishDomain: 'โดเมนสาธารณะ', placeholderPublishDomain: 'example.com (ปล่อยว่างเพื่อเลือกอัตโนมัติ)',
@@ -764,6 +766,7 @@ function updatePublishModeVisibility() {
   $('add-port-hint').textContent = t($('add-port-hint').dataset.i18n);
   $('add-mode-wrap').hidden = !isHttp;
   $('add-subdomain-wrap').hidden = !isHttp || $('add-mode').value === 'root';
+  $('add-public-port-wrap').hidden = isHttp;
 }
 
 function invalidateAddCheck() {
@@ -774,9 +777,11 @@ function invalidateAddCheck() {
 
 function getRouteInput() {
   const publishMode = selType === 'http' && $('add-mode').value === 'root' ? 'root' : 'subdomain';
+  const publicPort = selType === 'tcp' ? $('add-public-port').value.trim() : '';
   return {
     type: selType, publishDomain: $('add-domain').value.trim().toLowerCase(), publishMode,
     desiredSubdomain: selType === 'http' && publishMode === 'subdomain' ? $('add-subdomain').value.trim().toLowerCase() : '',
+    ...(publicPort ? { publicPort } : {}),
     clientId: addClientId,
   };
 }
@@ -973,6 +978,7 @@ $('close-settings-btn').addEventListener('click', () => closePanel('panel-settin
 $('check-subdomain-btn').addEventListener('click', () => { runTunnelConfigCheck(); });
 $('add-domain').addEventListener('input', scheduleTunnelConfigCheck);
 $('add-subdomain').addEventListener('input', scheduleTunnelConfigCheck);
+$('add-public-port').addEventListener('input', scheduleTunnelConfigCheck);
 $('add-mode').addEventListener('change', () => { updatePublishModeVisibility(); scheduleTunnelConfigCheck(); });
 $('add-port').addEventListener('input', () => setFieldError('add-port', ''));
 

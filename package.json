@@ -40,12 +40,15 @@
   "devDependencies": {
     "@yao-pkg/pkg": "^6.23.0",
     "cross-env": "^10.1.0",
-    "electron": "^44.7.2",
-    "electron-builder": "^26.15.3",
+    "electron": "^44.9.1",
+    "electron-builder": "^26.18.1",
     "esbuild": "0.28.2"
   },
   "overrides": {
-    "@electron/get": "^5.1.0"
+    "@electron/get": "^5.1.0",
+    "app-builder-lib": {
+      "minimatch@>=7 <11": "^11.0.9"
+    }
   },
   "allowScripts": {
     "better-sqlite3@12.9.0": true,

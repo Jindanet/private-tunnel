@@ -1,3 +1,5 @@
+const { parsePublicTcpPort } = require('../shared/protocol');
+
 function getExternalWebUrl(value) {
   if (typeof value !== 'string' || value.length > 8192) return null;
   try {
@@ -16,6 +18,8 @@ function validateTunnelInput(payload) {
   const name = String(payload.name || '').trim();
   const publishDomain = String(payload.publishDomain || '').trim().toLowerCase();
   const desiredSubdomain = String(payload.desiredSubdomain || '').trim().toLowerCase();
+  const publicPort = parsePublicTcpPort(payload.publicPort);
+  if (publicPort && payload.type !== 'tcp') throw new Error('A public TCP port requires a TCP tunnel.');
   if (name.length > 100) throw new Error('Name must be 100 characters or fewer.');
   if (publishDomain && (publishDomain.length > 253 || !/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(publishDomain))) {
     throw new Error('Enter a valid publish domain.');
@@ -24,6 +28,7 @@ function validateTunnelInput(payload) {
     throw new Error('Custom host name must be 3-63 characters, use only a-z, 0-9, or -, and cannot start/end with -.');
   }
   return { type: payload.type, port, name, publishDomain,
+    ...(publicPort ? { publicPort } : {}),
     publishMode: payload.type === 'http' && payload.publishMode === 'root' ? 'root' : 'subdomain',
     desiredSubdomain: payload.type === 'http' && payload.publishMode !== 'root' ? desiredSubdomain : '' };
 }

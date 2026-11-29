@@ -110,6 +110,11 @@
             <p class="field-hint" data-i18n="advancedHint">Leave these empty to let the server choose an address.</p>
             <label class="field-label spaced" for="add-domain" data-i18n="fieldPublishDomain">Public domain</label>
             <input id="add-domain" class="field-input" type="text" data-i18n-placeholder="placeholderPublishDomain" autocomplete="off" spellcheck="false">
+            <div id="add-public-port-wrap" hidden>
+              <label class="field-label spaced" for="add-public-port" data-i18n="fieldPublicTcpPort">Public TCP port</label>
+              <input id="add-public-port" class="field-input" type="text" inputmode="numeric" maxlength="5" aria-describedby="add-public-port-hint">
+              <p class="field-hint" id="add-public-port-hint" data-i18n="publicTcpPortHint">Use a port reserved for your access key.</p>
+            </div>
             <div id="add-mode-wrap">
               <label class="field-label spaced" for="add-mode" data-i18n="fieldHttpPublishMode">Address type</label>
               <select id="add-mode" class="field-input">

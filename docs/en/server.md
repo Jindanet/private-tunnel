@@ -55,6 +55,12 @@ The Linux template [`deploy/private-tunnel.service`](../../deploy/private-tunnel
 
 Default `TCP_ALLOWED_PORTS=30000-40000` declares which ports can be allocated. Preopen that range in the host firewall, cloud firewall and any router/NAT. Occupied, reserved and disallowed ports are skipped while retaining the selected listener.
 
+In administrator **Settings → Client access keys**, choose **Dynamic** or **Reserve ports** when issuing a key. Enter a port count and the server selects free ports from `TCP_ALLOWED_PORTS`. Enter `0` to disable TCP for that key. Use **Edit TCP ports** to change existing keys. Increasing the count keeps the existing ports. Decreasing it releases idle reservations and rejects counts below the number of ports in use.
+
+Reservations persist while tunnels are offline and across restarts and key rotation. Dynamic keys draw from the unreserved pool. A reserved key can let the server choose from its allocation or pin an app to one port using **Public TCP port** or `ptunnel tcp 22 --public-port 30001`. A busy pinned port returns an error.
+
+Revoking a key disconnects its tunnels and keeps its TCP ports reserved. Use **Release reserved TCP ports** on the revoked key after its tunnels disconnect to make those ports available to other keys.
+
 Additional fallback ports must be opened first and explicitly included in the policy. Allocation tries allowed ports in this order: **30000–40000**, **40001–65535**, then **1024–29999**. Exhaustion fails creation; it never silently chooses port zero or a privileged port. Old `TCP_PORT_MIN`/`TCP_PORT_MAX` variables do not control this policy.
 
 Keep `AUTO_FIREWALL=false` and manage firewall rules separately. It cannot discover upstream firewall/NAT state. `TCP_VISITOR_ALLOWLIST` optionally limits visitors by real socket IP/CIDR, not user-supplied forwarded headers. Raw public TCP has no automatic TLS or user authentication; the forwarded service must provide those when needed.

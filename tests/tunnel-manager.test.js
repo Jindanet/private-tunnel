@@ -22,7 +22,7 @@ function deferred() {
 
 function fixture({
   db: overrides = {}, autoListen = true, occupiedPorts = [], bindError = () => null,
-  runtimeConfig = {}, firewallOpen = () => true,
+  runtimeConfig = {}, firewallOpen = () => true, accessKeyStore,
 } = {}) {
   const servers = [];
   const listenAttempts = [];
@@ -116,7 +116,7 @@ function fixture({
   const manager = new module.exports({
     publishDomains: [{ domain: 'publish.example.test', allowRoot: true, allowSubdomain: true }],
     ...runtimeConfig,
-  });
+  }, accessKeyStore);
   return { manager, db, servers, listenAttempts, reservedPorts, openedPorts, closedPorts };
 }
 
@@ -428,6 +428,48 @@ test('TCP allocation starts at 30000 and publishes the actual listener without a
   assert.deepEqual(openedPorts, [30000]);
   ws.close();
   assert.equal(reservedPorts.size, 0);
+});
+
+test('reserved TCP ports belong to their key even while offline, and a busy fixed port never falls back', async () => {
+  const alice = { kind: 'client-key', id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' };
+  const bob = { kind: 'client-key', id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' };
+  const runtimeConfig = { tcpAllowedPorts: '30000-30003' };
+  const policies = new Map([[alice.id, [30000, 30001]], [bob.id, [30002]]]);
+  const owners = new Map([[30000, alice.id], [30001, alice.id], [30002, bob.id]]);
+  const accessKeyStore = { getTcpPorts: (id) => policies.get(id) ?? null, getTcpPortOwner: (port) => owners.get(port) };
+
+  async function open(manager, principal, requestedTcpPort) {
+    const ws = socket();
+    ws.tunnelPrincipal = principal;
+    manager.handleNewClient(ws, '127.0.0.1');
+    ws.control({ type: MSG.TUNNEL_OPEN, tunnelType: 'tcp', requestedTcpPort });
+    await waitFor(() => ws.messages.length > 0, 'TCP open produced no result');
+    return ws;
+  }
+
+  const first = fixture({ runtimeConfig, accessKeyStore });
+  const wrongKey = await open(first.manager, bob, 30000);
+  assert.match(wrongKey.messages[0].message, /not reserved for your access key/);
+  const unspecified = await open(first.manager, alice);
+  assert.equal(unspecified.messages[0].tcpPort, 30000);
+  const owner = await open(first.manager, alice, 30001);
+  assert.equal(owner.messages[0].tcpPort, 30001);
+  assert.equal(owner.messages[0].tcpPortReserved, true);
+  const duplicate = await open(first.manager, alice, 30001);
+  assert.match(duplicate.messages[0].message, /30001 is unavailable/);
+  assert.deepEqual(first.listenAttempts, [30000, 30001, 30001]);
+  owner.close();
+  unspecified.close();
+
+  const restarted = fixture({ runtimeConfig, accessKeyStore });
+  const legacy = await open(restarted.manager, { kind: 'shared' });
+  assert.equal(legacy.messages[0].tcpPort, 30003);
+  const returningOwner = await open(restarted.manager, alice, 30000);
+  assert.equal(returningOwner.messages[0].tcpPort, 30000);
+  const singlePort = await open(restarted.manager, bob);
+  assert.equal(singlePort.messages[0].tcpPort, 30002);
+  assert.deepEqual(restarted.listenAttempts, [30003, 30000, 30002]);
+  for (const ws of [wrongKey, unspecified, duplicate, legacy, returningOwner, singlePort]) ws.close();
 });
 
 test('TCP allocation skips occupied and access-denied ports before publishing a reachable listener', async () => {

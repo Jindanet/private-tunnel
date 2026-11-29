@@ -91,6 +91,25 @@ async function browserRun() {
       initialized:document.getElementById('serverLabel').textContent === '127.0.0.1',
     }));
     assert.deepEqual(state,{steps:3,panels:1,tabs:['BUTTON','BUTTON','BUTTON','BUTTON','BUTTON'],tokenType:'password',advancedClosed:true,initialized:true});
+    const addresses = await evaluate(() => [...document.querySelector('#tTunnels').rows].map((row) => ({
+      publicAddress:row.cells[0].textContent,
+      link:row.cells[0].querySelector('a')?.getAttribute('href') || null,
+      localPort:row.cells[4].textContent,
+    })));
+    assert.deepEqual(addresses,[
+      {publicAddress:'team-site.apps.example.test',link:'https://team-site.apps.example.test/',localPort:'3000'},
+      {publicAddress:'apps.example.test:30001',link:null,localPort:'22'},
+      {publicAddress:'apps.example.test:30002',link:null,localPort:'8022'},
+    ]);
+    assert.deepEqual(await evaluate(() => {
+      const search = document.getElementById('tunnelSearch');
+      search.value = 'apps.example.test:30002';
+      search.dispatchEvent(new Event('input',{bubbles:true}));
+      const addresses = [...document.querySelector('#tTunnels').rows].map((row) => row.cells[0].textContent);
+      search.value = '';
+      search.dispatchEvent(new Event('input',{bubbles:true}));
+      return addresses;
+    }),['apps.example.test:30002']);
     await evaluate(() => document.querySelector('[data-lang="th"]').click());
     assert.equal(await evaluate(() => /\{(?:to|end)\}/.test(document.getElementById('tunnelRange').textContent)),false,'Pager values interpolate in Thai');
     const requestMetric = await evaluate(() => ({
@@ -108,6 +127,8 @@ async function browserRun() {
     await evaluate(() => {
       document.querySelector('[data-lang="en"]').click();
       document.getElementById('clientKeyName').value='<img src=x onerror="window.keyNameExecuted=true">';
+      const mode=document.getElementById('clientTcpIssueMode');mode.value='reserved';mode.dispatchEvent(new Event('change'));
+      document.getElementById('clientTcpIssueCount').value='6';
       document.getElementById('clientKeyForm').requestSubmit();
     });
     await until(() => !document.getElementById('clientKeySecretPanel').hidden && !document.getElementById('clientKeyIssue').disabled);
@@ -123,6 +144,7 @@ async function browserRun() {
     assert.equal(issuedKey.name,'<img src=x onerror="window.keyNameExecuted=true">');
     assert.equal(issuedKey.injected,0);
     assert.equal(issuedKey.executed,false);
+    assert.equal(await evaluate(() => document.querySelector('[data-tcp-policy]').textContent),'TCP: 6 reserved (30000–30005)');
     await capture('admin-client-key-preview.png');
     await evaluate(() => {
       document.getElementById('clientKeyShow').click();
@@ -135,6 +157,28 @@ async function browserRun() {
     await evaluate(() => {window.copiedClientKey='';document.getElementById('clientKeyDismiss').click();});
     assert.equal(await evaluate(() => document.getElementById('clientKeySecret').value),'');
     assert.equal(await evaluate(() => document.getElementById('clientKeySecretPanel').hidden),true);
+    await evaluate(() => {
+      document.querySelector('button[id^="clientTcpEdit-"]').click();
+      document.getElementById('clientTcpEditCount').value='4';
+    });
+    await capture('admin-tcp-ports-preview.png');
+    await evaluate(() => document.getElementById('clientTcpEditForm').requestSubmit());
+    await until(() => document.getElementById('clientTcpEditForm').hidden);
+    assert.equal(await evaluate(() => document.querySelector('[data-tcp-policy]').textContent),'TCP: 4 reserved (30000–30003)');
+    await evaluate(() => {
+      document.querySelector('button[id^="clientTcpEdit-"]').click();
+      const mode=document.getElementById('clientTcpEditMode');mode.value='dynamic';mode.dispatchEvent(new Event('change'));
+      document.getElementById('clientTcpEditForm').requestSubmit();
+    });
+    await until(() => document.getElementById('clientTcpEditForm').hidden);
+    assert.equal(await evaluate(() => document.querySelector('[data-tcp-policy]').textContent),'TCP: Dynamic');
+    await evaluate(() => {
+      document.querySelector('button[id^="clientTcpEdit-"]').click();
+      const mode=document.getElementById('clientTcpEditMode');mode.value='reserved';mode.dispatchEvent(new Event('change'));
+      document.getElementById('clientTcpEditCount').value='2';
+      document.getElementById('clientTcpEditForm').requestSubmit();
+    });
+    await until(() => document.getElementById('clientTcpEditForm').hidden);
     await evaluate(() => document.querySelector('#clientKeysList [data-key-action="rotate"]').click());
     await until(() => !document.getElementById('clientKeySecretPanel').hidden && !document.getElementById('clientKeyIssue').disabled);
     assert.notEqual(await evaluate(() => document.getElementById('clientKeySecret').value),issuedKey.token);
@@ -144,9 +188,23 @@ async function browserRun() {
     await evaluate(() => document.querySelector('[data-tab="settings"]').click());
     await until(() => !document.getElementById('clientKeysRefresh').disabled);
     await evaluate(() => document.querySelector('#clientKeysList [data-key-action="revoke"]').click());
-    await until(() => !document.getElementById('clientKeyIssue').disabled && document.querySelectorAll('#clientKeysList [data-key-action]').length===0);
+    await until(() => !document.getElementById('clientKeyIssue').disabled && Boolean(document.querySelector('[data-key-action="release-tcp-ports"]')));
     assert.match(await evaluate(() => document.querySelector('#clientKeysList small').textContent),/^Revoked/);
+    assert.equal(await evaluate(() => document.querySelector('[data-tcp-policy]').textContent),'TCP: 2 reserved (30000–30001)');
     assert.equal(await evaluate(() => document.getElementById('clientKeySecret').value),'');
+    await evaluate(() => {
+      const confirm=window.confirm;
+      const button=document.querySelector('[data-key-action="release-tcp-ports"]');
+      try{
+        window.confirm=()=>false;
+        button.click();
+        if(!document.querySelector('[data-tcp-policy]')||document.getElementById('clientKeyIssue').disabled)throw new Error('Cancellation changed the reservation');
+        window.confirm=()=>true;
+        button.click();
+      }finally{window.confirm=confirm;}
+    });
+    await until(() => document.getElementById('clientKeyStatus').textContent==='Reserved TCP ports released.');
+    assert.equal(await evaluate(() => document.querySelectorAll('#clientKeysList [data-key-action],[data-tcp-policy]').length),0);
 
     await evaluate(() => {
       const originalFetch=window.fetch;
@@ -281,7 +339,10 @@ if (process.argv.includes('--dashboard-ui-browser')) {
     const tunnel = {tunnelType:'http',label:'team-site',publicHost:'team-site.apps.example.test',localPort:3000,clientIp:'127.0.0.1',
       hostname:'Team computer',os:'Windows',connectedAt:new Date().toISOString(),
       stats:{connections:24,bytesIn:18420,bytesOut:223400},pendingRequests:new Map(),requestLog:[]};
-    const server = createDashboard({getLiveTunnels:()=>[tunnel]},config,{accessKeyStore:createAccessKeyStore({dataDir:testDir}),ports:{wsPort:8080,dashboardPort:8081,proxyPort:8082}});
+    const tcpTunnel = {...tunnel, tunnelType:'tcp', label:'ssh', publicHost:'apps.example.test', publishDomain:'apps.example.test',
+      publicUrl:'apps.example.test:30001', tcpPort:30001, localPort:22};
+    const tunnels = [tunnel, tcpTunnel, {...tcpTunnel, label:'ssh-alt', publicUrl:'', tcpPort:30002, localPort:8022}];
+    const server = createDashboard({getLiveTunnels:()=>tunnels},config,{accessKeyStore:createAccessKeyStore({dataDir:testDir}),ports:{wsPort:8080,dashboardPort:8081,proxyPort:8082}});
     await new Promise((resolve)=>server.listen(0,'127.0.0.1',resolve));
     let observedLoginOrigin='';
     server.on('request',(req)=>{if(req.method==='POST'&&req.url.endsWith('/login'))observedLoginOrigin=req.headers.origin;});

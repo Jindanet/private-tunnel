@@ -9,7 +9,7 @@ const WebSocket = require('ws');
 const { normalizeServerWebSocketUrl, requireSecureServerWebSocketUrl } = require('../client/server-url');
 const { createCredentialStore } = require('./credential-store');
 const { createStartupManager } = require('../client/startup');
-const { MSG, sendControl } = require('../shared/protocol');
+const { MSG, sendControl, parsePublicTcpPort } = require('../shared/protocol');
 
 const CONFIG_PATH = path.resolve(
   process.env.PTUNNEL_CONFIG_PATH
@@ -128,6 +128,7 @@ async function checkTunnelConfigWithServer({
   publishMode,
   desiredSubdomain,
   clientId,
+  publicPort,
 }) {
   if (!serverUrl || !token) {
     return {
@@ -136,6 +137,7 @@ async function checkTunnelConfigWithServer({
     };
   }
 
+  const requestedTcpPort = type === 'tcp' ? parsePublicTcpPort(publicPort) : null;
   return new Promise((resolve) => {
     let settled = false;
     const finish = (payload) => {
@@ -164,6 +166,7 @@ async function checkTunnelConfigWithServer({
         publishMode: publishMode === 'root' ? 'root' : 'subdomain',
         desiredSubdomain: normalizeDesiredSubdomain(desiredSubdomain || ''),
         clientId: clientId || null,
+        ...(requestedTcpPort ? { requestedTcpPort } : {}),
       });
     });
 
@@ -172,7 +175,9 @@ async function checkTunnelConfigWithServer({
       try {
         const msg = JSON.parse(data.toString());
         if (msg.type === MSG.TUNNEL_CHECK_RESULT) {
-          finish({ ...msg, reachable: true });
+          if (requestedTcpPort && msg.available && msg.tcpPortReserved !== true) {
+            finish({ available: false, message: 'The server did not confirm the public TCP port reservation.' });
+          } else finish({ ...msg, reachable: true });
         } else if (msg.type === MSG.TUNNEL_ERROR) {
           finish({
             available: false,
@@ -363,7 +368,7 @@ handleTrusted('set-tunnel-startup', async (_, payload) => {
       mainWindow?.webContents.send('tunnel-status', { id: tunnel.id, status: 'stopped', url: '' });
       const installed = await bootManager().enable({ serverUrl: config.serverUrl, token: config.token,
         tunnelType: tunnel.type, localHost: 'localhost', localPort: tunnel.port, clientId: tunnel.clientId,
-        publishDomain: tunnel.publishDomain, publishMode: tunnel.publishMode, desiredSubdomain: tunnel.desiredSubdomain });
+        publishDomain: tunnel.publishDomain, publishMode: tunnel.publishMode, desiredSubdomain: tunnel.desiredSubdomain, publicPort: tunnel.publicPort });
       return { ok: true, enabled: true, note: installed.note };
     });
   } catch (error) { return { error: error.message }; }
@@ -420,6 +425,7 @@ handleTrusted('check-tunnel-config', async (_, payload) => {
     publishMode: payload && payload.publishMode,
     desiredSubdomain: payload && payload.desiredSubdomain,
     clientId: payload && payload.clientId,
+    publicPort: payload && payload.publicPort,
   });
 });
 
@@ -490,6 +496,7 @@ handleTrusted('start-tunnel', async (_, id) => {
     token: config.token,
     localHost: 'localhost',
     localPort: tunnel.port,
+    publicPort: tunnel.publicPort,
     clientId: tunnel.clientId,
     tunnelType: tunnel.type,
     publishDomain: tunnel.publishDomain || '',

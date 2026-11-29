@@ -12,6 +12,7 @@ class TunnelClient {
     this.token = options.token || null;
     this.localHost = options.localHost || 'localhost';
     this.localPort = options.localPort;
+    this.publicPort = options.publicPort;
     this.clientId = options.clientId || null;
     this.tunnelType = options.tunnelType || 'http';
     this.publishDomain = options.publishDomain || '';
@@ -78,6 +79,7 @@ class TunnelClient {
         tcpResetAck: this.tcpResetAck,
         tunnelType: this.tunnelType,
         localPort: this.localPort,
+        ...(this.publicPort ? { requestedTcpPort: this.publicPort } : {}),
         clientId: this.clientId,
         publishDomain: this.publishDomain || null,
         publishMode: this.publishMode,
@@ -138,6 +140,10 @@ class TunnelClient {
 
   _handleControlMessage(msg) {
     if (!msg || typeof msg !== 'object' || Array.isArray(msg)) return;
+    if (msg.type === MSG.TUNNEL_ASSIGNED && this.publicPort
+      && (msg.tunnelType !== 'tcp' || msg.tcpPort !== this.publicPort || msg.tcpPortReserved !== true)) {
+      msg = { type: MSG.TUNNEL_ERROR, message: 'Server did not confirm the reserved public TCP port. Update the server and check the access key reservation.' };
+    }
     if (msg.type === MSG.TUNNEL_ASSIGNED) {
       const version = msg.dataTransportVersion == null ? 1 : msg.dataTransportVersion;
       const resetAck = version === DATA_TRANSPORT_VERSION && this.tcpResetAck && msg.tcpResetAck === true;

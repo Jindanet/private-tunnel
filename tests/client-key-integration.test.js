@@ -39,7 +39,7 @@ async function deadline(promise, message, milliseconds = 6000) {
 
 async function waitFor(predicate, message) {
   const expires = Date.now() + 6000;
-  while (!predicate()) {
+  while (!await predicate()) {
     if (Date.now() >= expires) throw new Error(message);
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
@@ -340,6 +340,44 @@ test('native device wire uses a separate key, visitor authentication, bounded bo
   const [code] = await deadline(closed, 'Device was not disconnected on key rotation');
   assert.equal(code, 4001);assert.equal((await pending).status, 502);
   assert.ok(cancellations >= 1, 'Oversized chunked upload cancels its device stream');
+});
+
+test('gateway uses Admin TCP counts and protects offline reservations from dynamic or foreign keys', { timeout: 20000 }, async (t) => {
+  const probes = Array.from({ length: 3 }, () => net.createServer());
+  const releaseProbes = () => Promise.all(probes.filter((server) => server.listening)
+    .map((server) => new Promise((resolve) => server.close(resolve))));
+  t.after(releaseProbes);
+  const allowed = await Promise.all(probes.map(listen));
+  const local = service(t, (_req, res) => res.end('local TCP target'));
+  const localPort = await listen(local);
+  const remote = await gateway(t, { TCP_BIND_HOST: LOOPBACK, TCP_ALLOWED_PORTS: allowed.join(',') });
+  await releaseProbes();
+  const creation = await remote.admin(KEYS, { method: 'POST', data: { name: 'Reserved', tcpPortCount: 2 } });
+  assert.equal(creation.status, 201);
+  const owner = creation.data;
+  const dynamic = await remote.issue('Dynamic');
+  const pinned = owner.key.tcpPorts.at(-1);
+  const unreserved = allowed.find((port) => !owner.key.tcpPorts.includes(port));
+  const options = { tunnelType: 'tcp' };
+  await assert.rejects(connectClient(t, remote, dynamic, localPort, { ...options, publicPort: pinned }), /not reserved for your access key/);
+  const auto = await connectClient(t, remote, dynamic, localPort, options);
+  assert.equal(auto.assignment.url, 'apps.example.test:' + unreserved);
+
+  const fixed = await connectClient(t, remote, owner, localPort, { ...options, publicPort: pinned });
+  assert.equal(fixed.assignment.url, 'apps.example.test:' + pinned);
+  const policyPath = KEYS + '/' + owner.key.id + '/tcp-ports';
+  const resize = (tcpPortCount) => remote.admin(policyPath, { method: 'POST', data: { tcpPortCount } });
+  assert.equal((await resize(3)).status, 400, 'A live dynamic binding cannot be reserved');
+  assert.deepEqual((await resize(1)).data.key.tcpPorts, [pinned], 'A decrease keeps the active port');
+  assert.equal((await resize(0)).status, 400, 'A policy change cannot release an active port');
+  await closeClient(fixed.client);
+  await waitFor(async () => {
+    const response = await remote.admin(ADMIN + '/api/overview');
+    return response.data?.live?.tunnels?.every((tunnel) => tunnel.tcpPort !== pinned);
+  }, 'The fixed TCP listener did not close');
+  const released = await resize(null);
+  assert.equal(released.status, 200);
+  assert.equal(released.data.key.tcpPorts, undefined);
 });
 
 test('actual gateway binds reservations to issued keys and rotates or revokes only the selected principal', { timeout: 20000 }, async (t) => {

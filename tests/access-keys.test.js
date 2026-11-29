@@ -42,6 +42,63 @@ test('issued client keys survive restart while the registry and listings contain
   }
 });
 
+test('port counts allocate, resize and persist access-key reservations without taking active listeners', async (t) => {
+  const { filePath } = location(t);
+  let bindings = [{ port: 30009, keyId: null }];
+  const options = { filePath, tcpAllowedPorts: '30000-30009', getTcpBindings: () => bindings };
+  let store = createAccessKeyStore(options);
+  const [alice, bob, dynamic] = await Promise.all([
+    store.issue('Alice', { tcpPortCount: 4 }), store.issue('Bob', { tcpPortCount: 2 }), store.issue('Dynamic'),
+  ]);
+  assert.deepEqual(alice.key.tcpPorts, [30000, 30001, 30002, 30003]);
+  assert.deepEqual(bob.key.tcpPorts, [30004, 30005]);
+  assert.equal(store.getTcpPorts(dynamic.key.id), null);
+  await assert.rejects(store.issue('Too many', { tcpPortCount: 4 }), /not enough free TCP ports/);
+  assert.equal(store.list().length, 3);
+  assert.deepEqual((await store.setTcpPortCount(alice.key.id, 6)).tcpPorts, [30000, 30001, 30002, 30003, 30006, 30007]);
+  bindings = [{ port: 30007, keyId: alice.key.id }, { port: 30009, keyId: dynamic.key.id }];
+  assert.deepEqual((await store.setTcpPortCount(alice.key.id, 2)).tcpPorts, [30000, 30007]);
+  await assert.rejects(store.setTcpPortCount(alice.key.id, 0), /Stop the active TCP tunnels/);
+  await assert.rejects(store.setTcpPortCount(dynamic.key.id, 1), /Stop the active TCP tunnels/);
+  store = createAccessKeyStore(options);
+  assert.equal(store.getTcpPortOwner(30007), alice.key.id);
+  const rotated = await store.rotate(alice.key.id);
+  assert.deepEqual(rotated.key.tcpPorts, [30000, 30007]);
+  bindings = [];
+  assert.equal((await store.setTcpPortCount(alice.key.id, null)).tcpPorts, undefined);
+  assert.equal(store.getTcpPortOwner(30007), undefined);
+  assert.deepEqual((await store.setTcpPortCount(bob.key.id, 0)).tcpPorts, []);
+  assert.equal(store.getTcpPortOwner(30004), undefined);
+});
+
+test('revoked keys retain TCP reservations across restart until an administrator releases them', async (t) => {
+  const { filePath } = location(t);
+  let bindings = [];
+  const options = { filePath, tcpAllowedPorts: '30000-30002', getTcpBindings: () => bindings };
+  let store = createAccessKeyStore(options);
+  const { key, token } = await store.issue('Original owner', { tcpPortCount: 2 });
+  await assert.rejects(store.releaseRevokedTcpPorts(key.id), /Only revoked client keys/);
+  bindings = [{ port: 30000, keyId: key.id }];
+  const revoked = await store.revoke(key.id);
+  assert.deepEqual(revoked.tcpPorts, [30000, 30001]);
+  await assert.rejects(store.releaseRevokedTcpPorts(key.id), /Wait for the revoked key to disconnect/);
+
+  bindings = [];
+  store = createAccessKeyStore(options);
+  assert.equal(store.authenticate(token), null);
+  assert.deepEqual(store.getTcpPorts(key.id), []);
+  assert.equal(store.getTcpPortOwner(30000), key.id);
+  assert.deepEqual((await store.issue('Another owner', { tcpPortCount: 1 })).key.tcpPorts, [30002]);
+  const released = await store.releaseRevokedTcpPorts(key.id);
+  assert.equal(released.tcpPorts, undefined);
+  assert.equal(released.revokedAt, revoked.revokedAt);
+  assert.deepEqual(await store.releaseRevokedTcpPorts(key.id), released);
+
+  store = createAccessKeyStore(options);
+  assert.equal(store.authenticate(token), null);
+  assert.deepEqual((await store.issue('Next owner', { tcpPortCount: 2 })).key.tcpPorts, [30000, 30001]);
+});
+
 test('device secrets persist only as hashes and rotate/revoke together across restarts', async (t) => {
   const { filePath } = location(t);
   let store = createAccessKeyStore({ filePath });

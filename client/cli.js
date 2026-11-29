@@ -7,6 +7,7 @@ const net = require('node:net');
 const crypto = require('node:crypto');
 const readline = require('node:readline/promises');
 const { Writable } = require('node:stream');
+const { parsePublicTcpPort } = require('../shared/protocol');
 const { requireSecureServerWebSocketUrl } = require('./server-url');
 const TunnelUI = require('./ui');
 const { createStartupManager } = require('./startup');
@@ -75,15 +76,23 @@ function parseTarget(value) {
   return { localHost, localPort: Number(port) };
 }
 
-function tunnelProfile(type, target, domain = '', root = false) {
+function tunnelProfile(type, target, domain = '', root = false, subdomain = '', publicPort) {
   if (!['http', 'tcp'].includes(type)) throw new Error('Tunnel type must be http or tcp.');
   if (root && type !== 'http') throw new Error('--root is only valid for HTTP tunnels.');
+  if (subdomain && (type !== 'http' || root)) throw new Error('--subdomain requires HTTP subdomain mode.');
   if (type === 'tcp' && target.includes('://')) throw new Error('TCP target must be a port or host:port.');
   const publishDomain = String(domain).trim().toLowerCase();
   if (publishDomain && (publishDomain.length > 253 || !publishDomain.split('.').every(
     (label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)
   ))) throw new Error('Enter a publish domain without scheme, port or path.');
-  return { tunnelType: type, ...parseTarget(target), publishDomain, publishMode: root ? 'root' : 'subdomain', desiredSubdomain: '' };
+  const desiredSubdomain = String(subdomain ?? '').trim().toLowerCase();
+  if (subdomain && !/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(desiredSubdomain)) {
+    throw new Error('--subdomain must be a 3–63 character label using letters, digits or hyphens, without a leading or trailing hyphen.');
+  }
+  const fixedPort = parsePublicTcpPort(publicPort);
+  if (fixedPort && type !== 'tcp') throw new Error('--public-port is only valid for TCP tunnels.');
+  return { tunnelType: type, ...parseTarget(target), publishDomain, publishMode: root ? 'root' : 'subdomain', desiredSubdomain,
+    ...(fixedPort ? { publicPort: fixedPort } : {}) };
 }
 
 function targetOf(profile) {
@@ -94,7 +103,7 @@ function targetOf(profile) {
 function savedTunnel(config) {
   const saved = config.lastTunnel;
   if (!saved) return null;
-  return tunnelProfile(saved.tunnelType, targetOf(saved), saved.publishDomain, saved.publishMode === 'root');
+  return tunnelProfile(saved.tunnelType, targetOf(saved), saved.publishDomain, saved.publishMode === 'root', saved.desiredSubdomain, saved.publicPort);
 }
 
 function buildTunnelProfileClientId(baseClientId, profile) {
@@ -105,6 +114,7 @@ function buildTunnelProfileClientId(baseClientId, profile) {
     publishDomain: profile.publishDomain,
     publishMode: profile.publishMode,
     desiredSubdomain: profile.desiredSubdomain,
+    ...(profile.publicPort ? { publicPort: profile.publicPort } : {}),
   });
   return `${baseClientId}:${crypto.createHash('sha256').update(key).digest('hex').slice(0, 16)}`;
 }
@@ -120,7 +130,7 @@ function parseArgs(argv) {
     else if (arg === '--plain') options.plain = true;
     else if (arg === '--startup') options.startup = true;
     else if (arg === '--dry-run') options.dryRun = true;
-    else if (['--server', '--token', '--domain'].includes(arg)) {
+    else if (['--server', '--token', '--domain', '--subdomain', '--public-port'].includes(arg)) {
       const value = argv[++i];
       if (!value || value.startsWith('-')) throw new Error(`${arg} requires a value.`);
       options[arg.slice(2)] = value;
@@ -186,7 +196,9 @@ async function configure(config, { full = true, prompt = new Prompt() } = {}) {
         const fallback = previous?.tunnelType === tunnelType ? targetOf(previous) : tunnelType === 'tcp' ? '25565' : '3000';
         const target = await prompt.ask('พอร์ตหรือ host:port / Local target', fallback);
         try {
-          next.lastTunnel = tunnelProfile(tunnelType, target, previous?.publishDomain || '', tunnelType === 'http' && previous?.publishMode === 'root');
+          next.lastTunnel = tunnelProfile(tunnelType, target, previous?.publishDomain || '',
+            tunnelType === 'http' && previous?.publishMode === 'root', tunnelType === 'http' ? previous?.desiredSubdomain : '',
+            tunnelType === 'tcp' ? previous?.publicPort : undefined);
           break;
         } catch (error) { console.error(error.message); }
       }
@@ -217,6 +229,8 @@ PrivateTunnel ${CLIENT_VERSION} · Termux / Node.js 22.12+
   node ptunnel.js startup remove ID|all  ถอนการเริ่มอัตโนมัติ / Uninstall
   --startup --dry-run             Preview installation without making changes
   node ptunnel.js http localhost:3000 --domain apps.example.com [--root]
+  node ptunnel.js http 3000 --domain apps.example.com --subdomain my-app
+  node ptunnel.js tcp 22 --public-port 30001
   node ptunnel.js status          ดูค่าที่บันทึก / Show profile (key hidden)
   node ptunnel.js reset           ล้างการตั้งค่า / Clear saved settings
   node ptunnel.js init --server admin.example.com --token YOUR_ACCESS_KEY
@@ -279,8 +293,9 @@ async function main(argv = process.argv.slice(2)) {
   let config = loadConfig(filename);
   const startup = createStartupManager({ configPath: filename });
   const command = positional[0];
+  const hasPublishOptions = Boolean(options.domain || options.root || options.subdomain || options['public-port']);
   if (command === 'startup') {
-    if (options.server || options.token || options.domain || options.root || options.startup) throw new Error('Startup commands use saved profiles. Configure the server and target first.');
+    if (options.server || options.token || hasPublishOptions || options.startup) throw new Error('Startup commands use saved profiles. Configure the server and target first.');
     const action = positional[1] || 'status';
     if (action === 'status' || action === 'list') {
       if (positional.length > 2) throw new Error('startup status takes no arguments.');
@@ -322,7 +337,7 @@ async function main(argv = process.argv.slice(2)) {
   if (settingConnection && command && command !== 'init') {
     throw new Error('Save --server and --token using init first, then run your tunnel command.');
   }
-  if ((profileCommand || settingConnection) && (options.domain || options.root)) throw new Error('--domain and --root belong to tunnel commands.');
+  if ((profileCommand || settingConnection) && hasPublishOptions) throw new Error('Public address options belong to tunnel commands.');
   if (command === 'status') {
     console.log(`Config: ${filename}\nServer: ${config.serverUrl || '(not set)'}\nAccess key: ${config.token ? '(saved, hidden)' : '(not set)'}`);
     const saved = savedTunnel(config);
@@ -353,13 +368,13 @@ async function main(argv = process.argv.slice(2)) {
   }
   let profile;
   if (!command) {
-    if (options.domain || options.root) throw new Error('Specify http <port> with --domain or --root.');
+    if (hasPublishOptions) throw new Error('Specify a tunnel command with public address options, e.g. tcp 22 --public-port 30001.');
     if (!config.serverUrl || !config.token || !config.lastTunnel) config = await configure(config);
     profile = savedTunnel(config);
   } else {
     const type = ['http', 'tcp'].includes(command) ? positional.shift() : 'http';
     if (positional.length !== 1) throw new Error('Specify one local target, e.g. http 3000 or tcp 25565.');
-    profile = tunnelProfile(type, positional[0], options.domain, options.root);
+    profile = tunnelProfile(type, positional[0], options.domain, options.root, options.subdomain, options['public-port']);
     if (!config.serverUrl || !config.token) config = await configure(config, { full: false });
   }
   Object.assign(config, connection(config.serverUrl, config.token), { lastTunnel: profile });

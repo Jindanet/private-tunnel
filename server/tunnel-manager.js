@@ -14,7 +14,7 @@ const { parseTcpAllowedPorts, publicTcpPorts } = require('./tcp-ports');
 const { isDeviceBridge } = require('./device-bridge');
 
 class TunnelManager {
-  constructor(runtimeConfig) {
+  constructor(runtimeConfig, accessKeyStore) {
     this.runtimeConfig = runtimeConfig || {};
     this.tunnels = new Map();
     this.httpHosts = new Map();
@@ -33,6 +33,8 @@ class TunnelManager {
     }
     this.allowTcpVisitor = createTcpVisitorFilter(this.runtimeConfig.tcpVisitorAllowlist || '');
     this.tcpPortRanges = parseTcpAllowedPorts(this.runtimeConfig.tcpAllowedPorts);
+    this.accessKeyStore = accessKeyStore;
+    this.tcpBindings = new Map();
   }
 
   handleNewClient(ws, clientIp) {
@@ -204,7 +206,7 @@ class TunnelManager {
 
       case MSG.TUNNEL_CHECK: {
         const startTime = Date.now();
-        const preview = await this.previewTunnelRequest(msg);
+        const preview = await this.previewTunnelRequest(msg, ws.tunnelPrincipal);
         if (ws.readyState !== ws.OPEN) return;
         const duration = Date.now() - startTime;
         if (duration > 3000) {
@@ -404,10 +406,11 @@ class TunnelManager {
     });
 
     tunnel.tcpConnections = new Map();
-    const tcpPort = await this._startTcpServer(ws, tunnel);
+    const tcpPort = await this._startTcpServer(ws, tunnel, msg.requestedTcpPort);
     if (!tcpPort) return;
     if (ws.readyState !== ws.OPEN) {
       try { tunnel.tcpServer.close(); } catch {}
+      this.tcpBindings.delete(tunnel.tcpServer);
       return;
     }
 
@@ -459,6 +462,7 @@ class TunnelManager {
       publishDomain: normalizeDomain(domainChoice.domain),
       url: tunnel.publicUrl,
       tcpPort,
+      ...(this.accessKeyStore?.getTcpPortOwner(tcpPort) ? { tcpPortReserved: true } : {}),
     });
     if (!assigned) { this._removeTunnel(tunnelKey, tunnel); setTunnelKey(null); return; }
     tunnel.ready = true;
@@ -642,7 +646,27 @@ class TunnelManager {
     return Boolean(savedHost && (!clientId || savedHost.client_id !== clientId));
   }
 
-  async previewTunnelRequest(msg) {
+  _resolveTcpPorts(principal, requestedPort) {
+    const keyId = principal?.kind === 'client-key' ? principal.id : null;
+    const allowed = (port) => this.tcpPortRanges.some(([first, last]) => first <= port && port <= last);
+    const reserved = keyId ? this.accessKeyStore?.getTcpPorts(keyId) : null;
+    if (requestedPort != null) {
+      if (!Number.isInteger(requestedPort) || requestedPort < 1024 || requestedPort > 65535) {
+        throw new Error('Public TCP port must be a whole number from 1024 to 65535.');
+      }
+      if (!reserved?.includes(requestedPort) || !allowed(requestedPort)) {
+        throw new Error('This public TCP port is not reserved for your access key.');
+      }
+      return [requestedPort];
+    }
+    if (!reserved) return null;
+    if (!reserved.length) throw new Error('Public TCP tunnels are disabled for this access key.');
+    const candidates = reserved.filter(allowed);
+    if (!candidates.length) throw new Error('No reserved ports are in the server TCP port policy.');
+    return candidates;
+  }
+
+  async previewTunnelRequest(msg, principal) {
     const tunnelType = msg.tunnelType === 'tcp' ? 'tcp' : 'http';
 
     if (tunnelType === 'tcp') {
@@ -655,12 +679,18 @@ class TunnelManager {
         };
       }
 
+      const reserved = this._resolveTcpPorts(principal, msg.requestedTcpPort);
+      const reservedPort = reserved?.length === 1 ? reserved[0] : null;
       return {
         available: true,
         tunnelType,
         publishDomain: normalizeDomain(domainChoice.domain),
         publishMode: 'subdomain',
-        message: `TCP tunnels will publish on ${normalizeDomain(domainChoice.domain)} with an allocated TCP port when you start the tunnel.`,
+        ...(reserved ? { tcpPortReserved: true } : {}),
+        message: reservedPort
+          ? `This access key has reserved ${getTcpAddress(reservedPort, domainChoice.domain)}. The server will bind that port when the tunnel starts.`
+          : reserved ? `The server will choose from this key's ${reserved.length} reserved TCP ports when the tunnel starts.`
+          : `TCP tunnels will publish on ${normalizeDomain(domainChoice.domain)} with an allocated TCP port when you start the tunnel.`,
       };
     }
 
@@ -890,7 +920,11 @@ class TunnelManager {
     if (notifyPeer) sendControl(tunnel.ws, { type: MSG.STREAM_ERROR, requestId, message });
   }
 
-  _startTcpServer(ws, tunnel) {
+  _startTcpServer(ws, tunnel, requestedPort) {
+    const principal = ws.tunnelPrincipal;
+    const keyId = principal?.kind === 'client-key' ? principal.id : null;
+    const reserved = this._resolveTcpPorts(principal, requestedPort);
+    const fixedPort = reserved?.length === 1 ? reserved[0] : null;
     const modern = getTransportVersion(ws) === DATA_TRANSPORT_VERSION;
     const server = net.createServer({allowHalfOpen: modern}, (sock) => {
       if (ws.readyState !== ws.OPEN || this.tunnels.get(tunnel.tunnelKey) !== tunnel
@@ -940,12 +974,13 @@ class TunnelManager {
     });
 
     tunnel.tcpServer = server;
+    server.once('close', () => this.tcpBindings.delete(server));
     return new Promise((resolve, reject) => {
       let settled = false;
       let allocatedPort = null;
       let candidatePort = null;
       let retry = null;
-      const ports = publicTcpPorts(this.tcpPortRanges);
+      const ports = reserved ? reserved[Symbol.iterator]() : publicTcpPorts(this.tcpPortRanges);
       const finish = (error, port) => {
         if (settled) return;
         settled = true;
@@ -956,6 +991,7 @@ class TunnelManager {
         server.removeListener('listening', onListening);
         if (error || !port) {
           try { server.close(); } catch {}
+          this.tcpBindings.delete(server);
         }
         if (error) reject(error);
         else resolve(port);
@@ -976,7 +1012,12 @@ class TunnelManager {
       };
       const onError = (error) => {
         if (!settled) {
+          this.tcpBindings.delete(server);
           if (error.code === 'EADDRINUSE' || error.code === 'EACCES') {
+            if (fixedPort) {
+              finish(new Error(`Reserved public TCP port ${fixedPort} is unavailable.`));
+              return;
+            }
             // Windows can reserve/exclude a port even without an active listener.
             // Yield between attempts so exhausted ranges cannot block other tunnels
             // or delay cancellation when the client disconnects.
@@ -998,12 +1039,25 @@ class TunnelManager {
         retry = null;
         if (settled) return;
         if (ws.readyState !== ws.OPEN) return onDisconnect();
-        const next = ports.next();
+        // Port policies can change while a bind retry yields to another request.
+        const current = keyId ? this.accessKeyStore?.getTcpPorts(keyId) : null;
+        if (current?.length === 0 || Boolean(current) !== Boolean(reserved)) {
+          finish(new Error('TCP port settings changed. Start this tunnel again.'));
+          return;
+        }
+        let next = ports.next();
+        while (!next.done) {
+          const owner = this.accessKeyStore?.getTcpPortOwner(next.value);
+          if (reserved ? owner === keyId : !owner) break;
+          next = ports.next();
+        }
         if (next.done) {
-          finish(new Error('No public TCP port is available in TCP_ALLOWED_PORTS. Allocation order: 30000-40000, 40001-65535, 1024-29999. Open firewall/NAT rules and configure TCP_ALLOWED_PORTS before using additional ports.'));
+          finish(new Error(reserved ? 'No reserved public TCP port is available for this access key.'
+            : 'No public TCP port is available in TCP_ALLOWED_PORTS. Allocation order: 30000-40000, 40001-65535, 1024-29999. Open firewall/NAT rules and configure TCP_ALLOWED_PORTS before using additional ports.'));
           return;
         }
         candidatePort = next.value;
+        this.tcpBindings.set(server, { port: candidatePort, keyId });
         try {
           // Keep the actual listener bound throughout setup; do not probe then
           // release the candidate before binding the public tunnel.
@@ -1038,6 +1092,10 @@ class TunnelManager {
     return [...this.tunnels.values()];
   }
 
+  getTcpBindings() {
+    return this.tcpBindings.values();
+  }
+
   _removeTunnel(tunnelKey, expectedTunnel) {
     const tunnel = this.tunnels.get(tunnelKey);
     if (!tunnel || (expectedTunnel && tunnel !== expectedTunnel)) return null;
@@ -1055,6 +1113,7 @@ class TunnelManager {
 
     if (tunnel.tcpServer) {
       try { tunnel.tcpServer.close(); } catch {}
+      this.tcpBindings.delete(tunnel.tcpServer);
     }
     if (tunnel.tcpPort) {
       closePort(tunnel.tcpPort);

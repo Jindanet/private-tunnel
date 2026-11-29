@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "cramped-padding",
+        "value": "*",
+        "files": [
+          "app/renderer/index.html"
+        ],
+        "createdAt": "2026-11-29T05:58:17.897Z",
+        "reason": "Agent: measured setup-fields at 1040px with 26px inset and at 600px with no border or background, so the warning combines styles from different breakpoints."
+      }
+    ]
+  }
+}
