@@ -56,18 +56,21 @@ bool PrivateTunnelDevice::begin(const DeviceConfig& c) {
   socket.setHandshakeTimeout(10);
 #endif
   socket.setTimeout(5000);
-  enabled=true;retryAt=millis();backoff=1000;error[0]=0;return true;
+  enabled=true;retrySince=millis();retryDelay=0;backoff=1000;error[0]=0;return true;
 }
 void PrivateTunnelDevice::stop() { enabled=false;socket.stop();connected=false;ready=false;resetStream(); }
 void PrivateTunnelDevice::resetStream() {
   stream=0;request.bodyLength=0;responseBody=nullptr;responseLength=0;responseOffset=0;
   responding=false;requestEnded=false;txCredit=WINDOW;
 }
-void PrivateTunnelDevice::disconnect(const char* reason, bool terminal) {
+void PrivateTunnelDevice::disconnect(const char* reason, bool slowRetry) {
   strlcpy(error,reason,sizeof(error));socket.stop();connected=false;ready=false;resetStream();
   rxUsed=rxLength=wsHeaderUsed=0;wsHeaderNeed=2;
-  if(terminal)enabled=false;
-  retryAt=millis()+backoff+(randomWord()%501);backoff=backoff<30000?backoff*2:60000;
+  // The next origin may not have loaded the device registry yet. Even a
+  // rejected session gets a fresh authenticated handshake after a cooldown.
+  retrySince=millis();
+  retryDelay=slowRetry ? 300000UL+randomWord()%30001 : backoff+randomWord()%501;
+  backoff=backoff<30000?backoff*2:60000;
 }
 bool PrivateTunnelDevice::connect() {
   if(!socket.connect(config.host,config.port)) { disconnect("TLS connection failed; check CA, clock, host and free heap");return false; }
@@ -88,25 +91,31 @@ bool PrivateTunnelDevice::connect() {
   char line[512];size_t total=0;bool validAccept=false,protocol=false,upgrade=false,connection=false;
   uint32_t started=millis();
   for(unsigned count=0;count<32;++count) {
-    size_t n=0;
-    while(millis()-started<5000 && socket.connected()) {
-      if(!socket.available()){delay(1);continue;}
+    size_t n=0;bool completeLine=false;
+    while(millis()-started<5000) {
+      if(!socket.available()){if(!socket.connected())break;delay(1);continue;}
       int ch=socket.read();if(ch<0)continue;
-      if(ch=='\n')break;
+      if(ch=='\n'){completeLine=true;break;}
       if(n+1>=sizeof(line)||++total>4096){disconnect("Oversized WebSocket handshake");return false;}
       line[n++]=char(ch);
     }
-    if(millis()-started>=5000||!socket.connected()){disconnect("WebSocket handshake timed out");return false;}
+    if(!completeLine){disconnect("Incomplete WebSocket handshake");return false;}
     if(n&&line[n-1]=='\r')--n;
     line[n]=0;
     if(!count) {
-      if(strcmp(line,"HTTP/1.1 101 Switching Protocols")) {
-        bool auth=strstr(line," 401 ")||strstr(line," 403 ");
-        disconnect(auth?"Device key rejected; reconfigure and restart":"WebSocket upgrade failed",auth);return false;
+      // Proxies may omit the optional HTTP reason phrase or use a different one.
+      const bool statusLine=n>=12 && (n==12 || line[12]==' ');
+      if(!statusLine || strncmp(line,"HTTP/1.1 101",12)) {
+        const bool http=statusLine && (!strncmp(line,"HTTP/1.1 ",9)||!strncmp(line,"HTTP/1.0 ",9));
+        if(http && !memcmp(line+9,"401",3))disconnect("HTTP 401: device access denied; will retry",true);
+        else if(http && !memcmp(line+9,"403",3))disconnect("HTTP 403: device access forbidden; will retry",true);
+        else disconnect("WebSocket upgrade failed");
+        return false;
       }
     } else if(!n) {
       if(!validAccept||!protocol||!upgrade||!connection){disconnect("Invalid WebSocket upgrade response",true);return false;}
-      connected=true;lastReceived=millis();rxUsed=rxLength=wsHeaderUsed=0;wsHeaderNeed=2;
+      connected=true;connectedSince=lastReceived=millis();rxUsed=rxLength=wsHeaderUsed=0;wsHeaderNeed=2;
+      refreshDelay=uint32_t(config.routeRefreshMinutes)*60000UL+randomWord()%30001;
       uint8_t p[410]={};p[0]=1;write16(p+1,FRAME);p[3]=1;write16(p+4,WINDOW);
 #if defined(ESP8266)
       const char* board="esp8266";
@@ -191,9 +200,20 @@ void PrivateTunnelDevice::poll() {
   if(!enabled)return;
   if(WiFi.status()!=WL_CONNECTED){if(connected)disconnect("Wi-Fi disconnected");return;}
   if(time(nullptr)<1700000000){strlcpy(error,"Waiting for a valid clock before TLS",sizeof(error));return;}
-  if(!connected) { if(int32_t(millis()-retryAt)>=0)connect();return; }
+  if(!connected) { if(uint32_t(millis()-retrySince)>=retryDelay)connect();return; }
   if(!socket.connected()){disconnect("Connection lost");return;}
   if(millis()-lastReceived>90000){disconnect("Server heartbeat timed out");return;}
+  if(!ready && millis()-connectedSince>90000){disconnect("Timed out waiting for tunnel registration");return;}
+  if(ready && config.routeRefreshMinutes && millis()-connectedSince>=refreshDelay
+    && !stream && !wsHeaderUsed && !socket.available()) {
+    // A Cloudflare edge IP can stay the same across an origin migration.
+    // Reopen using the hostname without holding a second TLS connection.
+    const uint8_t normalClose[]={0x03,0xe8};
+    if(sendWebSocket(8,normalClose,sizeof(normalClose))){
+      disconnect("Refreshing tunnel route");retryDelay=0;
+    }
+    return;
+  }
   // Parse at most two bounded WebSocket frames per poll. No frame-sized malloc.
   for(unsigned frames=0;frames<2 && connected;++frames) {
     while(wsHeaderUsed<wsHeaderNeed&&socket.available())wsHeader[wsHeaderUsed++]=socket.read();

@@ -21,6 +21,9 @@ struct DeviceConfig {
   const char* clientId="device";
   const char* domain="";
   const char* subdomain="";
+  // Renew an idle tunnel through its hostname, including behind a reverse proxy.
+  // Set to 0 to renew only after the connection fails.
+  uint16_t routeRefreshMinutes=15;
 };
 struct DeviceRequest {
   char method[9]={}, path[193]={}, contentType[65]={};
@@ -73,10 +76,11 @@ class PrivateTunnelDevice {
   size_t responseLength=0, responseOffset=0;
   bool responseFlash=false, responding=false, requestEnded=false;
   bool enabled=false, connected=false, ready=false;
-  uint32_t retryAt=0, backoff=1000, lastReceived=0;
+  uint32_t retrySince=0, retryDelay=0, backoff=1000, lastReceived=0;
+  uint32_t connectedSince=0, refreshDelay=0;
   char url[385]={}, error[96]={};
   bool connect();
-  void disconnect(const char* reason, bool terminal=false);
+  void disconnect(const char* reason, bool slowRetry=false);
   bool sendPacket(ptdevice::Type type, uint16_t id=0, const uint8_t* data=nullptr, size_t length=0);
   bool sendWebSocket(uint8_t opcode, const uint8_t* data, size_t length);
   void receivePacket(const uint8_t* data, size_t length);

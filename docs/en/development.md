@@ -49,7 +49,7 @@ arduino-cli compile --fqbn esp32:esp32:esp32 --library device/PrivateTunnelDevic
 arduino-cli compile --fqbn esp8266:esp8266:nodemcuv2 --library device/PrivateTunnelDevice device/PrivateTunnelDevice/examples/ProvisionedHttp
 ```
 
-Native C++ tests check the shared wire golden frame, byte-at-a-time parsing, request bodies, response credit, cancellation, terminal authentication close, oversize frame rejection and heartbeat timeout. Host doubles model Arduino networking; they **do not test cryptography, real TLS verification, Wi-Fi or hardware timing**. Actual gateway tests cover device/desktop key isolation, visitor auth, 1 KiB uploads, large credit-controlled responses, overload, cancellation and key rotation.
+Native C++ tests check the shared wire golden frame, byte-at-a-time parsing, request bodies, response credit, cancellation, delayed retries after rejection, hostname renewal while idle, oversize frame rejection and heartbeat timeout. Host doubles model Arduino networking; they **do not test cryptography, real TLS verification, Wi-Fi or hardware timing**. Actual gateway tests cover device/desktop key isolation, visitor auth, 1 KiB uploads, large credit-controlled responses, overload, cancellation and key rotation.
 
 Physical-board validation remains a separate task; see the [device measurement plan](devices.md#validate-on-real-hardware-before-deployment). CI firmware artifacts are compiler outputs for the named board targets, not a universal preconfigured firmware. The setup example requires the user's own server, key and CA.
 

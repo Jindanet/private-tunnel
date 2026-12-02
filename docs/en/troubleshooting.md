@@ -64,6 +64,6 @@ Record the error time and timezone, then collect the matching lines from both si
 | Two login screens | Turn off Require visitor password for that device key when the firmware handles its own login. This applies immediately, without changing the board key. |
 | 413 / 431 / 503 | Respect the 1024-byte body, 192-byte path, 64-byte content type and one-active-request limits. Retry later for 503. |
 | 404 on a registered route | Paths match exactly, including query strings. The sketch's route must prepare a valid response; check response API return values. |
-| Device no longer retries | Authentication/policy rejection or malformed protocol is terminal until restart/reconfiguration. Inspect `lastError()` and server logs without printing keys. |
+| Device stays offline after a VPS move | Verify the new server loaded the board's original active device key and publish rules. Check `lastError()` and proxy logs for 401/403. Firmware built with 0.1.2 retries after 5–5½ minutes. Versions 0.1.0 and 0.1.1 can stop after rejection and require `begin()` or a board restart once access is restored. |
 
 When reporting a bug, include version/commit, OS or board/core, sanitized settings, status code and the smallest reproducer. Remove keys, visitor passwords, private hostnames and personal request paths. Do not post the key registry or raw EEPROM contents.

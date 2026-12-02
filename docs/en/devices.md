@@ -4,7 +4,7 @@
 
 I added a separate device client because running the desktop client on a microcontroller is not practical. Node.js, large receive windows and general-purpose socket forwarding do not fit the same constraints as an ESP8266. This library keeps the work small: a verified outbound TLS connection, one HTTP request, and a C++ callback that reads a sensor or prepares a response.
 
-Device support is **experimental**, library **0.1.1**, wire protocol **`ptunnel.device.v1`**. Automated tests exercise the actual server, and CI compiles BasicHttp, ProvisionedHttp and WakeOnLan for ESP32 core **3.3.12** and ESP8266 core **3.1.2**. These checks do not establish stability on physical hardware or provide a measured peak RAM figure.
+Device support is **experimental**, library **0.1.2**, wire protocol **`ptunnel.device.v1`**. Automated tests exercise the actual server, and CI compiles BasicHttp, ProvisionedHttp and WakeOnLan for ESP32 core **3.3.12** and ESP8266 core **3.1.2**. These checks do not establish stability on physical hardware or provide a measured peak RAM figure.
 
 ## Choose a board
 
@@ -52,7 +52,7 @@ Enter:
 
 Save, reconnect your computer/phone to its normal Wi-Fi, and watch Serial Monitor. The board restarts, joins Wi-Fi, obtains time using SNTP, checks the TLS certificate and hostname, and opens its tunnel. It prints the public URL after connection; append **`/status`**.
 
-To replace saved settings, reset normally, then **press BOOT/FLASH during the first three seconds after startup**. Release it during reset itself. If a wrong key is rejected, the client stops retrying until reconfigured/restarted rather than repeatedly hammering authentication.
+To replace saved settings, reset normally, then **press BOOT/FLASH during the first three seconds after startup**. Release it during reset itself. After an HTTP 401/403 or a device policy rejection, firmware built with 0.1.2 waits 5 minutes plus up to 30 seconds of jitter before authenticating again. A rotated or revoked credential still requires a valid replacement.
 
 The example owns an **EEPROM emulation sector**. Do not combine it with another EEPROM user without adapting storage. It stores Wi-Fi credentials, the device key and CA **without encryption** and writes only when Save is selected. Physical flash access can expose them. The basic example avoids a setup portal and takes configuration from your sketch instead.
 
@@ -164,13 +164,17 @@ WSS uses subprotocol `ptunnel.device.v1` on the existing client endpoint. Each u
 | END (5) | Empty; completes a request or response direction after DATA |
 | CREDIT (6) | Positive u16 bytes consumed; cannot exceed the negotiated window |
 | CANCEL (7) | Empty; releases a stream |
-| ERROR (8) | Connection diagnostic; firmware stops rather than exposing secrets |
+| ERROR (8) | The device closes the rejected session and schedules a delayed retry |
 | PING/PONG (9/10) | Empty connection heartbeat |
 | RESPONSE (11) | Status u16 (200–599), content-type length u8, content type |
 
 The first release negotiates exactly one stream, 512-byte frames and a 512-byte window. Stream IDs are not reused on a connection. The server adapter translates into its internal manager representation; desktop clients still require v4 on the wire. This is not a legacy desktop-v1 opt-in.
 
 Reconnects use exponential delays from one to sixty seconds plus jitter. No interrupted request resumes after a reconnect. Server heartbeats and a 90-second firmware watchdog detect stale connections. TLS handshakes can block for seconds; keep timing-critical control independent of tunnel work.
+
+By default the board also renews a healthy session after 15 minutes plus up to 30 seconds of jitter, once the current HTTP request and buffered frames are finished. It opens a fresh TLS connection to the configured hostname, so a DNS move or Cloudflare origin change takes effect when the new route is available. Each renewal briefly interrupts availability even when the route stays the same. Set `config.routeRefreshMinutes` before `begin()` to change this interval, or set it to 0 to disable scheduled renewal.
+
+Before a cutover, verify the new VPS has loaded the same active device record from `DATA_DIR/client-keys.json`, accepts the configured publish domain and serves a certificate the board trusts. Installed firmware gains the new retry behavior after uploading a sketch built with 0.1.2. Installing the library in Arduino alone does not update a deployed board.
 
 ## Validate on real hardware before deployment
 

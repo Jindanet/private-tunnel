@@ -1,6 +1,8 @@
 # PrivateTunnel Device
 
-Experimental native Arduino HTTP client for ESP32 and ESP8266. Library version 0.1.1; device protocol v1 needs server 1.4.0+. Use server 1.4.1+ for the WakeOnLan example and configurable visitor authentication.
+Experimental native Arduino HTTP client for ESP32 and ESP8266. Library version 0.1.2 uses device protocol v1 and needs server 1.4.0+. Use server 1.4.1+ for the WakeOnLan example and configurable visitor authentication.
+
+For a VPS migration, keep the configured hostname, trusted TLS chain, publish rules and device key on the new server. Firmware built with 0.1.2 retries rejected sessions after 5–5½ minutes. By default it also reopens an idle session through the hostname every 15–15½ minutes, including when a proxy still has a healthy connection to the old VPS. The address can be briefly unavailable during renewal. Set `DeviceConfig::routeRefreshMinutes` to 0 to disable scheduled renewal.
 
 Install the matching ESP board core, open **File → Examples → PrivateTunnelDevice → ProvisionedHttp**, select your board and upload. Serial Monitor at **115200** prints the temporary setup Wi-Fi password. Join that network and open `http://192.168.4.1/` to save your server, device key, trusted root CA and Wi-Fi once.
 
