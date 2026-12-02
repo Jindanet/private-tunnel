@@ -7,6 +7,7 @@
 | Client key rejected | Use an individual key issued by this server. Check rotation/revocation and device versus desktop type. Update the saved profile and installed boot snapshots. |
 | WebSocket 404 / upgrade failed | Use the full administrator hostname and correct control path; confirm Nginx upgrade routing. A public application hostname is not the control endpoint. |
 | Certificate or WSS failure | Check hostname, full certificate chain, CA trust, time, DNS and renewal. Remote plaintext is not a workaround. |
+| A client stays on the old VPS after a DNS move | Desktop, CLI and Termux check the hostname in the saved server URL every 2–2¼ minutes. Two consecutive DNS answers must omit the connected IP. With Cloudflare proxying, update the client and both gateways so the client can confirm a new origin through the WebSocket path. The replacement needs to accept the same key. Reconnection closes active streams. In an active-active origin pool, two consecutive checks reaching the same other node also count as a move. |
 | Public HTTP 502 | Start the actual local service, check the target port/host from the client, and verify the tunnel is connected now. |
 | Public HTTP 504 | Check progress and `HTTP_IDLE_TIMEOUT_MS`; inactivity differs from total request duration. |
 | Long response ends abruptly | Look for a client disconnect or inactivity. Once response headers were sent, failure closes the response rather than adding gateway error text to its body. |

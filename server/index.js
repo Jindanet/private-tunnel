@@ -1,5 +1,6 @@
 require('dotenv').config();
 const http = require('node:http');
+const { randomUUID } = require('node:crypto');
 const { WebSocketServer } = require('ws');
 const TunnelManager = require('./tunnel-manager');
 const { handleProxy } = require('./proxy');
@@ -97,8 +98,33 @@ async function main() {
   }
 
   const tunnelManager = new TunnelManager(runtimeConfig, accessKeyStore);
+  const originId = randomUUID();
+  const probeLimiter = createAttemptLimiter({ max: 60 });
+  function tunnelPrincipal(req, allowLegacyQuery) {
+    if (runtimeConfig.tunnelAuthenticationDisabled || !isAdminHost(req, runtimeConfig.primaryDomain)) return null;
+    return authenticatePrincipal(req, {
+      accessKeyStore, sharedToken: runtimeConfig.tunnelToken, allowShared: allowSharedToken, allowLegacyQuery,
+      allowUnauthenticated: process.env.ALLOW_UNAUTHENTICATED_TUNNELS === 'true',
+    });
+  }
+
+  function isTunnelPath(req) {
+    try {
+      const { pathname } = new URL(req.url, 'http://localhost');
+      return pathname === runtimeConfig.tunnelWsPath || pathname === runtimeConfig.legacyTunnelWsPath;
+    } catch { return false; }
+  }
 
   const wsServer = http.createServer((req, res) => {
+    if (req.method === 'GET' && req.headers['x-ptunnel-route-check'] === '1' && isTunnelPath(req)) {
+      res.setHeader('Cache-Control', 'private, no-store');
+      if (!probeLimiter.take(clientIp(req))) { res.writeHead(429); res.end(); return; }
+      const principal = tunnelPrincipal(req, false);
+      if (!principal || principal.clientType === 'device') { res.writeHead(401); res.end(); return; }
+      res.writeHead(204, { 'X-PTunnel-Origin': originId });
+      res.end();
+      return;
+    }
     res.writeHead(426, { 'Content-Type': 'text/plain' });
     res.end('WebSocket upgrade required');
   });
@@ -113,16 +139,11 @@ async function main() {
     maxPayload: DEVICE_MAX_FRAME + 8, handleProtocols: (protocols) => protocols.has(DEVICE_PROTOCOL) ? DEVICE_PROTOCOL : false });
   tunnelWebSockets = { get clients() { return new Set([...wss.clients, ...deviceWss.clients]); } };
   const upgradeLimiter = createAttemptLimiter({ max: 60 });
+  wss.on('headers', (headers) => headers.push('X-PTunnel-Origin: ' + originId));
 
   wsServer.on('upgrade', (req, socket, head) => {
     socket.on('error', () => socket.destroy());
-    let pathname = '';
-    try {
-      pathname = new URL(req.url, 'http://localhost').pathname;
-    } catch {}
-
-    const acceptedPaths = new Set([runtimeConfig.tunnelWsPath, runtimeConfig.legacyTunnelWsPath]);
-    if (!acceptedPaths.has(pathname)) {
+    if (!isTunnelPath(req)) {
       socket.write('HTTP/1.1 404 Not Found\r\n\r\n');
       socket.destroy();
       return;
@@ -133,12 +154,8 @@ async function main() {
       return;
     }
 
-    const principal = runtimeConfig.tunnelAuthenticationDisabled ? null : authenticatePrincipal(req, {
-        accessKeyStore, sharedToken: runtimeConfig.tunnelToken, allowShared: allowSharedToken,
-        allowLegacyQuery: process.env.ALLOW_LEGACY_QUERY_TOKEN === 'true',
-        allowUnauthenticated: process.env.ALLOW_UNAUTHENTICATED_TUNNELS === 'true',
-      });
-    if (!principal || !isAdminHost(req, runtimeConfig.primaryDomain)) {
+    const principal = tunnelPrincipal(req, process.env.ALLOW_LEGACY_QUERY_TOKEN === 'true');
+    if (!principal) {
       socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n', () => socket.destroy());
       return;
     }

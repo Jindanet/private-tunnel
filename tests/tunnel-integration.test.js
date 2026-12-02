@@ -63,10 +63,22 @@ test('actual gateway/client forward HTTP and range-selected TCP, skip occupied p
   await rawReject(dashboardPort,'/_private-tunnel/admin/live',429,'203.0.113.20');
   await rawReject(wsPort,'/_private-tunnel/ws',401,'203.0.113.21');
   await new Promise((resolve)=>local.listen(0,'127.0.0.1',resolve));
+  let connectedOrigin;
   const publicUrl=await new Promise((resolve,reject)=>{
     client=new TunnelClient({serverUrl:`ws://127.0.0.1:${wsPort}`,token:'integration-only-secret-at-least-32-characters',localHost:'127.0.0.1',localPort:local.address().port,
       clientId:'10000000-0000-4000-8000-000000000001',tunnelType:'http',onConnected:({url})=>resolve(url),onError:reject});client.connect();
+    client.ws.once('upgrade',(response)=>{connectedOrigin=response.headers['x-ptunnel-origin'];});
   });
+  assert.match(connectedOrigin,/^[a-f0-9-]{36}$/);
+  const probeUrl='http://127.0.0.1:'+wsPort+'/_private-tunnel/ws';
+  const headers={'x-ptunnel-route-check':'1',authorization:'Bearer integration-only-secret-at-least-32-characters'};
+  const probed=await fetch(probeUrl,{headers});
+  assert.equal(probed.status,204);
+  assert.equal(probed.headers.get('x-ptunnel-origin'),connectedOrigin);
+  assert.match(probed.headers.get('cache-control'),/no-store/);
+  const denied=await fetch(probeUrl,{headers:{'x-ptunnel-route-check':'1'}});
+  assert.equal(denied.status,401);
+  assert.equal(denied.headers.get('x-ptunnel-origin'),null);
   const result=await new Promise((resolve,reject)=>{
     const req=http.request({host:'127.0.0.1',port:proxyPort,path:'/hello?secret=not-in-logs',method:'POST',headers:{host:new URL(publicUrl).hostname}},(res)=>{
       let body='';res.on('data',(chunk)=>body+=chunk);res.on('end',()=>resolve({status:res.statusCode,headers:res.headers,body}));

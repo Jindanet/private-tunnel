@@ -1,0 +1,128 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const dns = require('node:dns').promises;
+const http = require('node:http');
+const { once } = require('node:events');
+const { randomUUID } = require('node:crypto');
+const { watchServerRoute } = require('../client/server-route');
+const TunnelClient = require('../client/tunnel-client');
+const { WebSocketServer } = require('ws');
+const { MSG } = require('../shared/protocol');
+
+function routeClock(t) {
+  const nativeTimeout = global.setTimeout;
+  let advance;
+  t.mock.method(global, 'setTimeout', (callback, delay, ...args) => {
+    const timer = nativeTimeout(callback, delay, ...args);
+    if (delay >= 120000 && delay < 135000) {
+      advance = () => { clearTimeout(timer); advance = null; return callback(); };
+    }
+    return timer;
+  });
+  return () => { assert.ok(advance); return advance(); };
+}
+
+test('direct DNS checks require two consecutive misses and preserve a listed peer in any address order', async (t) => {
+  const tick = routeClock(t);
+  const old = { address: '192.0.2.1', family: 4 };
+  const next = { address: '192.0.2.2', family: 4 };
+  let answers = [next, old];
+  t.mock.method(dns, 'lookup', async (host, options) => {
+    assert.equal(host, 'gateway.example.test');
+    assert.equal(options.all, true);
+    if (!answers) throw new Error('temporary DNS failure');
+    return answers;
+  });
+  const changes = [];
+  const stop = watchServerRoute(new URL('wss://gateway.example.test/ws'),
+    { headers: {}, socket: { remoteAddress: '::ffff:192.0.2.1' } }, null, (message) => changes.push(message));
+  t.after(stop);
+  await tick();
+  for (answers of [[next], null, [next], [], [next], [old, next], [next]]) await tick();
+  assert.deepEqual(changes, []);
+  await tick();
+  assert.match(changes[0], /no longer in DNS/);
+});
+
+test('stopping during a DNS check prevents late reconnection and literal IPs need no monitor', async (t) => {
+  const tick = routeClock(t);
+  let complete;
+  t.mock.method(dns, 'lookup', () => new Promise((resolve) => { complete = resolve; }));
+  const response = { headers: {}, socket: { remoteAddress: '::1' } };
+  assert.equal(watchServerRoute(new URL('ws://[::1]/ws'), response, null, assert.fail), undefined);
+  const stop = watchServerRoute(new URL('ws://localhost/ws'), response, null, assert.fail);
+  const pending = tick();
+  stop();
+  complete([{ family: 4, address: '127.0.0.1' }]);
+  await pending;
+  assert.throws(tick, /assert/iu);
+});
+
+test('fresh Cloudflare probes must reach the same other authenticated origin twice', async (t) => {
+  const tick = routeClock(t);
+  const original = randomUUID();
+  const replacement = randomUUID();
+  let served = original;
+  const probes = [];
+  const server = http.createServer((req, res) => {
+    probes.push({ url: req.url, auth: req.headers.authorization, probe: req.headers['x-ptunnel-route-check'] });
+    res.writeHead(served ? 204 : 401, served ? { 'X-PTunnel-Origin': served } : {});
+    res.end();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const changes = [];
+  const stop = watchServerRoute(new URL('ws://localhost:' + server.address().port + '/custom/ws'),
+    { socket: { remoteAddress: '127.0.0.1' }, headers: { 'cf-ray': 'edge', 'x-ptunnel-origin': original } },
+    'test-key', (reason) => changes.push(reason));
+  t.after(stop);
+  for (served of [original, replacement, null, replacement, original, replacement, randomUUID(), replacement]) await tick();
+  assert.deepEqual(changes, []);
+  await tick();
+  assert.match(changes[0], /Cloudflare/);
+  assert.equal(new Set(probes.map((probe) => probe.url)).size, probes.length);
+  assert.ok(probes.every((probe) => probe.auth === 'Bearer test-key' && probe.probe === '1' && probe.url.startsWith('/custom/ws?pt_route_check=')));
+});
+
+test('a healthy tunnel reconnects to the replacement origin while its public hostname stays the same', {timeout: 8000}, async (t) => {
+  const tick = routeClock(t);
+  const first = randomUUID();
+  const replacement = randomUUID();
+  let routedTo = first;
+  const server = http.createServer((req, res) => {
+    res.writeHead(204, { 'X-PTunnel-Origin': routedTo });
+    res.end();
+  });
+  const wss = new WebSocketServer({ server });
+  wss.on('headers', (headers) => headers.push('CF-Ray: local-test', 'X-PTunnel-Origin: ' + routedTo));
+  wss.on('connection', (ws) => {
+    const origin = routedTo;
+    ws.once('message', () => ws.send(JSON.stringify({ type: MSG.TUNNEL_ASSIGNED, tunnelType: 'http', url: 'https://' + origin + '.example.test' })));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const { EventEmitter } = require('node:events');
+  const events = new EventEmitter();
+  const client = new TunnelClient({ serverUrl: 'ws://localhost:' + server.address().port, localPort: 3000,
+    onConnected: (info) => events.emit('online', info.url), onDisconnected: (info) => events.emit('offline', info.message) });
+  t.after(async () => {
+    client.disconnect();
+    for (const ws of wss.clients) ws.terminate();
+    await new Promise((resolve) => wss.close(resolve));
+    await new Promise((resolve) => server.close(resolve));
+  });
+  const online = once(events, 'online');
+  client.connect();
+  assert.deepEqual(await online, ['https://' + first + '.example.test']);
+  routedTo = replacement;
+  await tick();
+  assert.equal(client.connected, true);
+  const offline = once(events, 'offline');
+  const migrated = once(events, 'online');
+  await tick();
+  assert.match((await offline)[0], /different tunnel server/);
+  assert.deepEqual(await migrated, ['https://' + replacement + '.example.test']);
+});

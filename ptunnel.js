@@ -282,8 +282,10 @@ var require_ui = __commonJS({
           this.line("ONLINE · กำลังแชร์", 32), this.line("Public address:", 32), this.line(this.url, 32), this.line(`Local: ${this.tunnelType} ${this.localTarget}`);
         }));
       }
-      setDisconnected() {
-        this.stopped || (this.status = "reconnecting", this.url = "", this.update(() => this.line("Disconnected · กำลังเชื่อมต่อใหม่ / Reconnecting...", 33)));
+      setDisconnected(reason) {
+        this.stopped || (this.status = "reconnecting", this.url = "", this.hint = clean(reason || "", 500), this.update(() => {
+          this.line("Disconnected · กำลังเชื่อมต่อใหม่ / Reconnecting...", 33), this.hint && this.line(this.hint, 33);
+        }));
       }
       setError(message, hint = "") {
         this.stopped || (this.error = clean(message, 2e3), this.hint = clean(hint, 500), this.update(() => {
@@ -770,6 +772,7 @@ var require_package = __commonJS({
           "client/tunnel-client.js",
           "client/local-forwarder.js",
           "client/server-url.js",
+          "client/server-route.js",
           "client/startup.js",
           "ptunnel.js",
           "shared/protocol.js",
@@ -3541,6 +3544,64 @@ var require_local_forwarder = __commonJS({
   }
 });
 
+// client/server-route.js
+var require_server_route = __commonJS({
+  "client/server-route.js"(exports2, module2) {
+    "use strict";
+    var dns = require("node:dns").promises, net = require("node:net"), http = require("node:http"), https = require("node:https"), { randomUUID } = require("node:crypto"), ORIGIN_HEADER = "x-ptunnel-origin", originId = (value) => typeof value == "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value) ? value : null;
+    function probeOrigin(serverUrl, token, signal) {
+      let url = new URL(serverUrl);
+      url.protocol = url.protocol === "wss:" ? "https:" : "http:", url.searchParams.set("pt_route_check", randomUUID());
+      let transport = url.protocol === "https:" ? https : http;
+      return new Promise((resolve, reject) => {
+        let req = transport.request(url, {
+          method: "GET",
+          agent: !1,
+          signal: AbortSignal.any([signal, AbortSignal.timeout(1e4)]),
+          headers: { "x-ptunnel-route-check": "1", ...token ? { Authorization: "Bearer " + token } : {} }
+        }, (res) => {
+          resolve(res.statusCode === 204 ? originId(res.headers[ORIGIN_HEADER]) : null), res.destroy();
+        });
+        req.on("error", reject), req.end();
+      });
+    }
+    function watchServerRoute(url, response, token, onChange) {
+      let hostname = url.hostname.replace(/^\[|\]$/g, ""), peer = response.socket.remoteAddress, proxied = !!response.headers["cf-ray"], connectedOrigin = originId(response.headers[ORIGIN_HEADER]);
+      if (net.isIP(hostname) || !net.isIP(peer) || proxied && !connectedOrigin) return;
+      let address = new net.BlockList();
+      address.addAddress(peer, net.isIP(peer) === 6 ? "ipv6" : "ipv4");
+      let controller = new AbortController(), previousChange = null, timer;
+      function schedule() {
+        timer = setTimeout(check, 12e4 + Math.floor(Math.random() * 15e3)), timer.unref?.();
+      }
+      async function check() {
+        let change = null;
+        try {
+          if (proxied) {
+            let origin = await probeOrigin(url, token, controller.signal);
+            origin && origin !== connectedOrigin && (change = origin);
+          } else {
+            let answers = await dns.lookup(hostname, { all: !0 });
+            answers.length && !answers.some(({ address: ip, family }) => address.check(ip, family === 6 ? "ipv6" : "ipv4")) && (change = "dns");
+          }
+        } catch {
+        }
+        if (!controller.signal.aborted) {
+          if (change && change === previousChange) {
+            onChange(proxied ? "Cloudflare now routes new connections to a different tunnel server." : "The connected server IP is no longer in DNS.");
+            return;
+          }
+          previousChange = change, schedule();
+        }
+      }
+      return schedule(), () => {
+        clearTimeout(timer), controller.abort();
+      };
+    }
+    module2.exports = { watchServerRoute };
+  }
+});
+
 // client/tunnel-client.js
 var require_tunnel_client = __commonJS({
   "client/tunnel-client.js"(exports2, module2) {
@@ -3562,7 +3623,7 @@ var require_tunnel_client = __commonJS({
       writeFrame,
       discardFrame,
       cancelStream
-    } = require_tunnel_v4(), { createForwardRequest } = require_local_forwarder(), { requireSecureServerWebSocketUrl } = require_server_url(), TunnelClient = class {
+    } = require_tunnel_v4(), { createForwardRequest } = require_local_forwarder(), { requireSecureServerWebSocketUrl } = require_server_url(), { watchServerRoute } = require_server_route(), TunnelClient = class {
       constructor(options) {
         this.serverUrl = requireSecureServerWebSocketUrl(options.serverUrl), this.token = options.token || null, this.localHost = options.localHost || "localhost", this.localPort = options.localPort, this.publicPort = options.publicPort, this.clientId = options.clientId || null, this.tunnelType = options.tunnelType || "http", this.publishDomain = options.publishDomain || "", this.publishMode = options.publishMode === "root" ? "root" : "subdomain", this.desiredSubdomain = String(options.desiredSubdomain || "").trim().toLowerCase(), this.dataTransportVersions = Array.isArray(options.dataTransportVersions) ? options.dataTransportVersions.filter((value) => value === 1 || value === DATA_TRANSPORT_VERSION) : [DATA_TRANSPORT_VERSION, 1], this.dataTransportVersion = 1, this.tcpResetAck = options.tcpResetAck !== !1, this.dataTransportSelected = !1, this.ws = null, this.subdomain = null, this.url = null, this.connected = !1, this.reconnectAttempts = 0, this.maxReconnectDelay = 3e4, this.shouldReconnect = !0, this.reconnectTimer = null, this.serverSilenceTimer = null, this.onConnected = options.onConnected || (() => {
         }), this.onDisconnected = options.onDisconnected || (() => {
@@ -3582,7 +3643,12 @@ var require_tunnel_client = __commonJS({
           maxPayload: 1024 * 1024,
           perMessageDeflate: !1
         }), connectedAt = Date.now();
-        this.ws.on("open", () => {
+        ws.once("upgrade", (response) => {
+          let stop = watchServerRoute(url, response, this.token, (reason) => {
+            this.ws !== ws || !this.shouldReconnect || ws.readyState !== ws.OPEN || (ws.tunnelFailure = reason, ws.terminate());
+          });
+          stop && ws.once("close", stop);
+        }), this.ws.on("open", () => {
           this.ws === ws && (this.connected = !0, this._watchServer(ws), sendControl(this.ws, {
             type: MSG.TUNNEL_OPEN,
             protocolVersion: PROTOCOL_VERSION,
@@ -4184,7 +4250,7 @@ PrivateTunnel ${CLIENT_VERSION} · Termux / Node.js 22.12+
         ...profile,
         clientId: buildTunnelProfileClientId(config.clientId, profile),
         onConnected: ({ url, tunnelType }) => ui.setConnected(url, targetOf(profile), tunnelType),
-        onDisconnected: () => ui.setDisconnected(),
+        onDisconnected: (info) => ui.setDisconnected(info?.message),
         onRequest: (info) => ui.addRequest(info),
         onError: (error) => {
           ui.setError(error.message, error.code === "EUNAUTHORIZED" ? "Run node ptunnel.js setup to update the access key." : ""), ["EUNAUTHORIZED", "ETUNNELSETUP"].includes(error.code) && stop(1);

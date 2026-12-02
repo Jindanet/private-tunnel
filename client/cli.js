@@ -250,7 +250,7 @@ function startTunnel(config, profile, options) {
     ...connection(config.serverUrl, config.token), ...profile,
     clientId: buildTunnelProfileClientId(config.clientId, profile),
     onConnected: ({ url, tunnelType }) => ui.setConnected(url, targetOf(profile), tunnelType),
-    onDisconnected: () => ui.setDisconnected(),
+    onDisconnected: (info) => ui.setDisconnected(info?.message),
     onRequest: (info) => ui.addRequest(info),
     onError: (error) => {
       ui.setError(error.message, error.code === 'EUNAUTHORIZED' ? 'Run node ptunnel.js setup to update the access key.' : '');

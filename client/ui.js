@@ -154,10 +154,14 @@ class TunnelUI {
     });
   }
 
-  setDisconnected() {
+  setDisconnected(reason) {
     if (this.stopped) return;
     this.status = 'reconnecting'; this.url = '';
-    this.update(() => this.line('Disconnected · กำลังเชื่อมต่อใหม่ / Reconnecting...', 33));
+    this.hint = clean(reason || '', 500);
+    this.update(() => {
+      this.line('Disconnected · กำลังเชื่อมต่อใหม่ / Reconnecting...', 33);
+      if (this.hint) this.line(this.hint, 33);
+    });
   }
 
   setError(message, hint = '') {

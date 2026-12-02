@@ -5,6 +5,7 @@ const { MSG, PROTOCOL_VERSION, DATA_TRANSPORT_VERSION, TCP_END, FRAME_REQUEST_BO
   selectTransport, getTransportVersion, supportsTcpResetAck, receiveControl, decodeDataFrame, sendControl, sendData, writeFrame, discardFrame, cancelStream } = require('../shared/tunnel-v4');
 const { createForwardRequest } = require('./local-forwarder');
 const { requireSecureServerWebSocketUrl } = require('./server-url');
+const { watchServerRoute } = require('./server-route');
 
 class TunnelClient {
   constructor(options) {
@@ -65,6 +66,14 @@ class TunnelClient {
       perMessageDeflate: false,
     });
     const connectedAt = Date.now();
+    ws.once('upgrade', (response) => {
+      const stop = watchServerRoute(url, response, this.token, (reason) => {
+        if (this.ws !== ws || !this.shouldReconnect || ws.readyState !== ws.OPEN) return;
+        ws.tunnelFailure = reason;
+        ws.terminate();
+      });
+      if (stop) ws.once('close', stop);
+    });
 
     this.ws.on('open', () => {
       if (this.ws !== ws) return;
