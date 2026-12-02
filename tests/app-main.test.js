@@ -47,8 +47,35 @@ async function loadMain({available=true,startup=null}={}) {
   assert.equal(writes.length,0,'No credentials are rewritten before Electron is ready');
   await new Promise((resolve)=>setImmediate(resolve));
   const trusted={sender:window.webContents,senderFrame:window.webContents.mainFrame};
-  return {handlers,trusted,window,writes,external,events,poll:()=>polls.at(-1)()};
+  return {app,handlers,trusted,window,writes,external,events,poll:()=>polls.at(-1)()};
 }
+
+test('quit waits for one typed confirmation while boot sharing is being installed', async () => {
+  let finishInstall;
+  const startup={status:()=>[], enable:()=>new Promise((resolve)=>{finishInstall=resolve;})};
+  const {app,window,handlers,trusted}=await loadMain({startup});
+  const tunnel=handlers.get('add-tunnel')(trusted,{type:'http',port:8080});
+  let finishPrompt, prompts=0, quits=0, blocked=0;
+  window.webContents.executeJavaScript=(script)=>{
+    assert.match(script,/confirmAction\('quit', 'PrivateTunnel'/);
+    prompts++;
+    return new Promise((resolve)=>{finishPrompt=resolve;});
+  };
+  const event={preventDefault(){blocked++;}};
+  app.quit=()=>{quits++;app.emit('before-quit',event);};
+  const requestQuit=()=>app.emit('before-quit',event);
+  const install=handlers.get('set-tunnel-startup')(trusted,{id:tunnel.id,enabled:true});
+  requestQuit();requestQuit();
+  assert.equal(prompts,1);assert.equal(blocked,2);
+  finishPrompt(false);
+  await new Promise((resolve)=>setImmediate(resolve));
+  assert.equal(quits,0);
+  requestQuit();finishPrompt(true);
+  await Promise.resolve();
+  assert.equal(quits,1);assert.equal(blocked,3);
+  finishInstall({note:'Installed'});
+  await install;
+});
 
 test('actual main IPC rejects untrusted documents and validates privileged actions', async () => {
   const {handlers,trusted,window,writes,external}=await loadMain();

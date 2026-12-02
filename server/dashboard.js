@@ -1,6 +1,6 @@
 const http = require('node:http');
 const { buildNginxConfig } = require('./nginx');
-const { loginStyles, dashboardStyles, gettingStartedMarkup, dashboardBehavior, brandMark } = require('./dashboard-ui');
+const { loginStyles, dashboardStyles, gettingStartedMarkup, dashboardBehavior, brandMark, confirmationStyles, confirmationScript } = require('./dashboard-ui');
 const { clientKeysPanel, clientKeysBehavior, clientKeysStyles } = require('./client-keys-ui');
 const { sendControl } = require('../shared/protocol');
 const crypto = require('node:crypto');
@@ -497,7 +497,7 @@ function getDashboardHTML(routes, initialOverview, nonce = '') {
 <html lang="en"><head>
 <meta charset="UTF-8"><meta name="color-scheme" content="dark"><meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>PrivateTunnel Dashboard</title>
-<style>${dashboardStyles}${clientKeysStyles}
+<style>${confirmationStyles}${dashboardStyles}${clientKeysStyles}
 </style></head><body>
 <div class="app-shell">
 <aside class="sidebar"><div class="brand">${brandMark}<span>PrivateTunnel</span></div><div class="nav-caption" data-i18n="navCaption">Workspace</div><nav class="tabs" aria-label="Main navigation"><button type="button" class="tab active" data-tab="tunnels" aria-current="page"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M8 4v5"/></svg><span data-i18n="tabTunnels">Shared apps</span></button>
@@ -526,10 +526,11 @@ ${gettingStartedMarkup}
 <div class="field"><label data-i18n="fieldPublishDomains">Domains for shared apps</label><div id="publishList" class="publish-list"></div><small data-i18n="publishDomainsHelp"></small><div class="actions"><button id="addPublishDomain" class="btn secondary" type="button" data-i18n="addPublishDomain">Add domain</button></div></div>
 <details class="field"><summary data-i18n="advancedRouting">Advanced routing</summary><label for="control-root" data-i18n="fieldControlRoot">Reserved control path</label><input id="control-root" data-i18n-placeholder="placeholderControlRoot" placeholder="/_private-tunnel" spellcheck="false"></details>
 </div><div class="actions"><button class="btn primary" id="saveBtn" type="submit" data-i18n="saveSettings">Save changes</button><span class="status" id="settingsStatus" role="status" aria-live="polite"></span></div></form></section>
-<section class="box password-section"><h2 data-i18n="boxAdminPassword">Administrator password</h2><form id="passwordForm"><div class="field"><label for="admin-password" data-i18n="fieldNewPassword">New password</label><input id="admin-password" type="password" autocomplete="new-password" data-i18n-placeholder="placeholderPassword" placeholder="At least 10 characters"><small data-i18n="passwordHelp"></small></div><div class="actions"><button class="btn danger" type="submit" data-i18n="rotatePassword">Change password</button><span class="status" id="passwordStatus" role="status" aria-live="polite"></span></div></form></section></div>
+<section class="box password-section"><h2 data-i18n="boxAdminPassword">Administrator password</h2><form id="passwordForm"><div class="field"><label for="admin-password" data-i18n="fieldNewPassword">New password</label><input id="admin-password" type="password" required minlength="10" maxlength="1024" autocomplete="new-password" data-i18n-placeholder="placeholderPassword" placeholder="At least 10 characters"><small data-i18n="passwordHelp"></small></div><div class="actions"><button class="btn danger" type="submit" data-i18n="rotatePassword">Change password</button><span class="status" id="passwordStatus" role="status" aria-live="polite"></span></div></form></section></div>
 <aside class="settings-aside"><section class="box"><h2 data-i18n="boxWarnings">Server checks</h2><div id="warnings"></div></section><details class="reference-details"><summary data-i18n="referenceToggle">Show addresses &amp; CLI commands</summary><div class="reference-content"><p class="sub" data-i18n="snippetsSub"></p><div><div class="sub" data-i18n="snippetAdminUrl"></div><code id="snippetAdminUrl">-</code></div><div><div class="sub" data-i18n="snippetClientWs"></div><code id="snippetWsUrl">-</code></div><div><div class="sub" data-i18n="snippetLegacyWs"></div><code id="snippetLegacyWsUrl">-</code></div><div><div class="sub" data-i18n="snippetTunnelPattern"></div><code id="snippetTunnelPattern">-</code></div><div><div class="sub" data-i18n="snippetClientCommands"></div><pre id="snippetClient">-</pre></div><div><div class="sub" data-i18n="snippetDnsRecords"></div><pre id="snippetDns">-</pre></div><div><div class="sub" data-i18n="snippetNginxSummary"></div><pre id="snippetNginx">-</pre></div></div></details></aside></div></section>
 <div class="panel" id="pGuide"><div class="panel-head"><div><h2 data-i18n="guideTitle">Setup Guide</h2><div class="sub" data-i18n="guideNote">Separate operational guide for nginx, DNS, SSL, and publishing modes.</div></div></div><div class="panel-pad"><div class="summary-cards"><div class="summary-card"><span class="k" data-i18n="snippetAdminUrl">Admin URL</span><div class="v" id="guideAdminUrl">-</div></div><div class="summary-card"><span class="k" data-i18n="snippetClientWs">Client WebSocket</span><div class="v" id="guideWsUrl">-</div></div><div class="summary-card"><span class="k" data-i18n="snippetTunnelPattern">Tunnel Pattern</span><div class="v" id="guideTunnelPattern">-</div></div></div><div class="guide-grid"><div class="box"><h2 data-i18n="snippetDnsRecords">DNS Records</h2><pre id="guideDns">-</pre></div><div class="box"><h2 data-i18n="snippetClientCommands">Client Commands</h2><pre id="guideClient">-</pre></div><div class="box full"><h2 data-i18n="snippetNginxSummary">Nginx Routing Summary</h2><pre id="guideRouting">-</pre></div><div class="box full"><h2 data-i18n="guideFullTitle">Bilingual Nginx Setup Guide</h2><pre id="nginxPreview" data-i18n="loadingGuide">Nginx setup guide will appear here.</pre></div></div></div></div>
 </main></div>
+<script nonce="${nonce}" src="${routes.adminApiBasePath}/confirmation.js"></script>
 <script nonce="${nonce}">
 const ROUTES=${serializeInlineJson(routes)};
 const INITIAL_OVERVIEW=${serializeInlineJson(initialOverview || null)};
@@ -761,6 +762,7 @@ let currentLang=localStorage.getItem(LANG_KEY)||((navigator.language||'').toLowe
 const tableState={tunnel:{page:1,pageSize:25},log:{page:1,pageSize:25},client:{page:1,pageSize:25}};
 function el(id){return document.getElementById(id);}function create(tag,cls,text){const node=document.createElement(tag);if(cls)node.className=cls;if(text!=null)node.textContent=String(text);return node;}function t(key,vars){let value=(I18N[currentLang]&&I18N[currentLang][key])||I18N.en[key]||key;if(!vars)return value;Object.keys(vars).forEach((name)=>{value=value.replace(new RegExp('\\{' + name + '\\}','g'),String(vars[name]));});return value;}function fmtBytes(value){const b=Number(value)||0;if(b<1024)return b+' B';if(b<1048576)return(b/1024).toFixed(1)+' KB';if(b<1073741824)return(b/1048576).toFixed(1)+' MB';return(b/1073741824).toFixed(1)+' GB';}function fmtTime(value){if(!value)return '-';return new Date(value).toLocaleString(LOCALE_MAP[currentLang]||'en-US');}function statusClass(status){const s=Number(status)||0;if(s>=500)return's5';if(s>=400)return's4';if(s>=300)return's3';return's2';}function clean(value){return String(value||'').trim();}function normalizeDomain(value){return clean(value).toLowerCase().replace(/^[a-z]+:\\/\\//,'').split('/')[0].replace(/:\\d+$/,'').replace(/\\.+$/,'');}function normalizeControlRoot(value){let next=clean(value).toLowerCase();if(!next)return'';if(!next.startsWith('/'))next='/'+next;next=next.replace(/\\/+/g,'/');if(next.length>1&&next.endsWith('/'))next=next.slice(0,-1);return /^\\/[a-z0-9/_-]+$/.test(next)?next:'';}function queryMatch(query,values){if(!query)return true;return values.filter(Boolean).join(' ').toLowerCase().includes(query);}function setText(id,value,fallback){const target=el(id);if(!target)return;const next=value==null||value===''?(fallback==null?'-':fallback):value;target.textContent=String(next);}function rememberMessage(id,key,text){const target=el(id);if(!target)return;if(key){target.dataset.messageKey=key;delete target.dataset.messageText;target.textContent=t(key);return;}delete target.dataset.messageKey;target.dataset.messageText=String(text||'');target.textContent=translateRuntimeText(text);}function refreshRememberedMessage(id,fallbackKey){const target=el(id);if(!target)return;if(target.dataset.messageKey){target.textContent=t(target.dataset.messageKey);return;}if(target.dataset.messageText){target.textContent=translateRuntimeText(target.dataset.messageText);return;}target.textContent=t(fallbackKey);}function translateRuntimeText(message){const text=String(message||'');if(!text)return '';if(currentLang!=='th')return text;if(text==='Invalid password')return 'รหัสผ่านไม่ถูกต้อง';if(text==='Unauthorized')return 'ยังไม่ได้รับอนุญาต';if(text==='Not found')return 'ไม่พบเส้นทางที่ร้องขอ';if(text==='Database has not been initialized yet')return 'ฐานข้อมูลยังไม่พร้อมใช้งาน';if(text==='Admin password must be at least 10 characters long')return 'รหัสผ่านแอดมินต้องยาวอย่างน้อย 10 ตัวอักษร';if(text==='Primary domain must be a valid hostname')return 'Primary domain ต้องเป็น hostname ที่ถูกต้อง';if(text==='Control namespace must be a safe path like /_private-tunnel')return 'Control namespace ต้องเป็น path ที่ปลอดภัย เช่น /_private-tunnel';if(text==='Publish domains must be an array')return 'Publish domains ต้องเป็นรายการแบบ array';if(text==='Tunnel domain must be a valid hostname')return 'Tunnel domain ต้องเป็น hostname ที่ถูกต้อง';if(text==='Primary domain is not configured yet. Set it before sharing the admin UI or client WebSocket endpoint.')return 'ยังไม่ได้ตั้งค่า Primary domain ควรกำหนดก่อนแชร์หน้าแอดมินหรือ WebSocket สำหรับ client';if(text==='Control namespace is empty. Use a dedicated path such as /_private-tunnel.')return 'Control namespace ยังว่างอยู่ ควรใช้ path เฉพาะ เช่น /_private-tunnel';if(text==='No publish domains are configured yet. Clients cannot receive public URLs until you add at least one domain.')return 'ยังไม่มี publish domains ดังนั้น client จะยังไม่ได้ public URL จนกว่าจะเพิ่มอย่างน้อยหนึ่งโดเมน';if(text==='Tunnel token is empty. Any client that knows your WebSocket URL can open tunnels.')return 'Tunnel token ยังว่างอยู่ หากใครรู้ WebSocket URL ก็อาจเปิด tunnel ได้';if(text==='Tunnel token is still using the example placeholder value. Replace it with a real secret and update saved client configs.')return 'Tunnel token ยังใช้ค่า placeholder ตัวอย่างอยู่ ควรเปลี่ยนเป็น secret จริงและอัปเดต config ของ client ที่บันทึกไว้';if(text==='This installation is still using the old default admin password from previous versions. Rotate it immediately from the Admin Password panel.')return 'ระบบนี้ยังใช้รหัสผ่านแอดมินค่าเริ่มต้นจากเวอร์ชันเก่า ควรเปลี่ยนทันทีในส่วน Admin Password';if(text==='No publish domain currently allows random subdomains. HTTP clients must explicitly choose a root domain, and only root-enabled domains will work.')return 'ตอนนี้ยังไม่มี publish domain ที่อนุญาต random subdomain ดังนั้น HTTP client ต้องเลือก root domain แบบชัดเจน และใช้ได้เฉพาะโดเมนที่เปิด root mode';if(text==='The primary domain root is reserved for the control plane. Root publishing on the primary domain has been disabled automatically.')return 'root ของ primary domain ถูกสงวนไว้ให้ control plane แล้ว ระบบจึงปิด root publishing บนโดเมนหลักให้อัตโนมัติ';if(text==='Some publish domains live outside the primary DNS zone. Make sure those extra domains also point to this server and have valid TLS certificates.')return 'มีบาง publish domains อยู่คนนอก primary DNS zone กรุณาตรวจว่าโดเมนเหล่านั้นชี้มาที่เซิร์ฟเวอร์นี้และมี TLS certificate ที่ใช้งานได้';if(text==='Set your primary domain and at least one publish domain first, then this panel will generate DNS records to copy.')return 'ตั้งค่า primary domain และเพิ่มอย่างน้อยหนึ่ง publish domain ก่อน แล้วแผงนี้จะสร้าง DNS records ให้คัดลอกได้';if(text==='Set a primary domain first. The client WebSocket URL will appear here automatically.')return 'ตั้งค่า primary domain ก่อน แล้ว URL ของ Client WebSocket จะปรากฏตรงนี้อัตโนมัติ';const bootstrapPrefix='A bootstrap admin password is still available on disk at ';const bootstrapSuffix='. Rotate it after your first successful login.';if(text.startsWith(bootstrapPrefix)&&text.endsWith(bootstrapSuffix)){const filePath=text.slice(bootstrapPrefix.length,text.length-bootstrapSuffix.length);return 'ยังมี bootstrap admin password เก็บอยู่บนดิสก์ที่ ' + filePath + ' ควรเปลี่ยนรหัสผ่านหลังล็อกอินสำเร็จครั้งแรก';}if(/ is required$/.test(text)){return text.replace(/ is required$/,' จำเป็นต้องกรอก');}if(/ contains invalid characters$/.test(text)){return text.replace(/ contains invalid characters$/,' มีอักขระที่ไม่ปลอดภัย');}return text;}function applyI18n(){document.documentElement.lang=currentLang;document.title=t('dashboardTitle');document.querySelectorAll('[data-i18n]').forEach((node)=>{node.textContent=t(node.getAttribute('data-i18n'));});document.querySelectorAll('[data-i18n-placeholder]').forEach((node)=>{node.placeholder=t(node.getAttribute('data-i18n-placeholder'));});document.querySelectorAll('[data-lang]').forEach((button)=>{const lang=button.getAttribute('data-lang');button.classList.toggle('active',lang===currentLang);button.textContent=lang==='th'?t('langThai'):t('langEnglish');});}function updateUptime(){const seconds=Math.max(0,Number(uptimeSeconds)||0);const h=Math.floor(seconds/3600),m=Math.floor((seconds%3600)/60);setText('sUptime',h>0?h+t('uptimeHours')+' '+m+t('uptimeMinutes'):m+t('uptimeMinutes'));}function startUptime(){setInterval(()=>{uptimeSeconds+=1;updateUptime();},1000);}async function api(path,options){const nextOptions=Object.assign({credentials:'same-origin'},options||{});if(nextOptions.body){nextOptions.headers=Object.assign({'Content-Type':'application/json'},nextOptions.headers||{});}const response=await fetch(path,nextOptions);const raw=await response.text();let payload={};try{payload=raw?JSON.parse(raw):{};}catch{payload={message:translateRuntimeText(raw||t('requestFailed'))};}if(response.status===401){location.assign(currentRoutes.adminLoginPath);throw new Error(t('sessionExpired'));}if(!response.ok){
   const error=new Error(translateRuntimeText(payload.error||payload.message||t('requestFailed')));
+  if(payload.customPortError){error.customPortError=payload.customPortError;error.port=payload.port;}
   if(Number.isInteger(payload.maxTcpPortCount)){
     error.maxTcpPortCount=payload.maxTcpPortCount;
     error.freeTcpPortCount=payload.freeTcpPortCount;
@@ -825,7 +827,24 @@ function renderGuide(){renderSettings();}
 function updateStats(data){const totals=(data&&data.live&&data.live.totals)||(data&&data.totals)||{};setText('sTunnels',totals.activeTunnels||0);setText('sRequests',totals.totalRequests||0);setText('sBytesIn',fmtBytes(totals.totalBytesIn||0));setText('sBytesOut',fmtBytes(totals.totalBytesOut||0));if(Number.isFinite(Number(totals.uptimeSeconds)))uptimeSeconds=Number(totals.uptimeSeconds);updateUptime();}
 function applyOverview(data){if(!data)return;overview=data;currentRoutes=Object.assign({},currentRoutes,data.routes||{});tunnelData=(data.live&&data.live.tunnels)||[];updateStats(data);renderTunnels();renderLogs();renderClients();renderSettings();}
 async function loadOverview(){applyOverview(await api(currentRoutes.adminApiBasePath + '/overview'));}async function loadLogs(){const data=await api(currentRoutes.adminApiBasePath + '/logs');logsData=data.logs||[];renderLogs();}async function loadClients(){const data=await api(currentRoutes.adminApiBasePath + '/clients');clientsData=data.clients||[];renderClients();}
-function collectPublishDomains(){return [...document.querySelectorAll('.publish-row')].map((row)=>({domain:normalizeDomain(row.querySelector('.publish-domain').value),allowSubdomain:row.querySelector('.publish-subdomain').checked,allowRoot:row.querySelector('.publish-root').checked})).filter((item)=>item.domain);}async function submitSettings(){const saveBtn=el('saveBtn');const previousAdminPath=currentRoutes.adminBasePath;const previousPrimary=(overview&&overview.settings&&overview.settings.primaryDomain)||location.hostname;saveBtn.disabled=true;saveBtn.textContent=t('saving');try{const payload={primaryDomain:normalizeDomain(el('primary-domain').value),controlRoot:normalizeControlRoot(el('control-root').value),tunnelToken:clean(el('tunnel-token').value),publishDomains:collectPublishDomains()};const response=await api(currentRoutes.adminApiBasePath + '/settings',{method:'POST',body:JSON.stringify(payload)});settingsDirty=false;applyOverview(response.overview||null);rememberMessage('settingsStatus','settingsSaved');const nextRoutes=response.routes||{};const nextAdminPath=nextRoutes.adminBasePath||currentRoutes.adminBasePath;const nextPrimary=(response.settings&&response.settings.primaryDomain)||previousPrimary;if(nextAdminPath!==previousAdminPath){location.assign(nextAdminPath);return;}if(nextPrimary&&nextPrimary!==previousPrimary){location.assign('https://' + nextPrimary + nextAdminPath);return;}await Promise.all([loadLogs().catch(()=>{}),loadClients().catch(()=>{})]);}catch(error){rememberMessage('settingsStatus',null,error.message);}finally{saveBtn.disabled=false;saveBtn.textContent=t('saveSettings');}}
+function changedServerAccess(previous,next){
+  const changes=[];
+  if(previous.primaryDomain && previous.primaryDomain!==next.primaryDomain)changes.push(t('fieldPrimaryDomain')+' ('+previous.primaryDomain+' → '+next.primaryDomain+')');
+  if(previous.controlRoot && previous.controlRoot!==next.controlRoot)changes.push(t('fieldControlRoot')+' ('+previous.controlRoot+' → '+next.controlRoot+')');
+  if((previous.tunnelToken||'')!==next.tunnelToken)changes.push(currentLang==='th'?'ไคลเอนต์ที่ใช้คีย์ส่วนกลางเดิมจะหลุดทันที':'Clients using the old shared access key will disconnect immediately.');
+  for(const rule of previous.publishDomains||[]){
+    const updated=next.publishDomains.find((item)=>item.domain===rule.domain);
+    if(!updated || rule.allowRoot!==updated.allowRoot || rule.allowSubdomain!==updated.allowSubdomain)changes.push(rule.domain);
+  }
+  for(const rule of next.publishDomains){
+    if(!(previous.publishDomains||[]).some((item)=>item.domain===rule.domain))changes.push(rule.domain);
+  }
+  return changes;
+}
+function collectPublishDomains(){return [...document.querySelectorAll('.publish-row')].map((row)=>({domain:normalizeDomain(row.querySelector('.publish-domain').value),allowSubdomain:row.querySelector('.publish-subdomain').checked,allowRoot:row.querySelector('.publish-root').checked})).filter((item)=>item.domain);}async function submitSettings(){const saveBtn=el('saveBtn');if(saveBtn.disabled||!overview?.settings)return;const previousAdminPath=currentRoutes.adminBasePath;const previousPrimary=(overview&&overview.settings&&overview.settings.primaryDomain)||location.hostname;saveBtn.disabled=true;saveBtn.textContent=t('saving');try{const payload={primaryDomain:normalizeDomain(el('primary-domain').value),controlRoot:normalizeControlRoot(el('control-root').value),tunnelToken:clean(el('tunnel-token').value),publishDomains:collectPublishDomains()};
+  const changes=changedServerAccess(overview.settings,payload);
+  if(changes.length&&!await confirmAction('settings',previousPrimary,currentLang,changes.join(' · ')))return;
+  const response=await api(currentRoutes.adminApiBasePath + '/settings',{method:'POST',body:JSON.stringify(payload)});settingsDirty=false;applyOverview(response.overview||null);rememberMessage('settingsStatus','settingsSaved');const nextRoutes=response.routes||{};const nextAdminPath=nextRoutes.adminBasePath||currentRoutes.adminBasePath;const nextPrimary=(response.settings&&response.settings.primaryDomain)||previousPrimary;if(nextAdminPath!==previousAdminPath){location.assign(nextAdminPath);return;}if(nextPrimary&&nextPrimary!==previousPrimary){location.assign('https://' + nextPrimary + nextAdminPath);return;}await Promise.all([loadLogs().catch(()=>{}),loadClients().catch(()=>{})]);}catch(error){rememberMessage('settingsStatus',null,error.message);}finally{saveBtn.disabled=false;saveBtn.textContent=t('saveSettings');}}
 function openLiveSocket(){const scheme=location.protocol==='https:'?'wss:':'ws:';const socket=new WebSocket(scheme + '//' + location.host + currentRoutes.adminWsPath);socket.addEventListener('message',(event)=>{const payload=JSON.parse(event.data||'{}');if(!payload||payload.type!=='live')return;if(!overview)overview={settings:{},snippets:{},routes:currentRoutes};overview.live=payload.live;tunnelData=(payload.live&&payload.live.tunnels)||[];updateStats(payload.live);renderTunnels();});socket.addEventListener('close',()=>setTimeout(openLiveSocket,3000));}
 document.querySelectorAll('.tab').forEach((tab)=>tab.addEventListener('click',()=>switchTab(tab.getAttribute('data-tab'))));
 document.querySelectorAll('[data-lang]').forEach((button)=>button.addEventListener('click',()=>{currentLang=button.getAttribute('data-lang');localStorage.setItem(LANG_KEY,currentLang);applyI18n();renderSettings();renderTunnels();renderLogs();renderClients();}));
@@ -843,7 +862,19 @@ el('clientPrev').addEventListener('click',()=>{if(tableState.client.page>1){tabl
 el('clientNext').addEventListener('click',()=>{tableState.client.page+=1;renderClients();});
 el('addPublishDomain').addEventListener('click',()=>el('publishList').appendChild(createPublishRow({})));
 el('settingsForm').addEventListener('submit',(event)=>{event.preventDefault();submitSettings();});
-el('passwordForm').addEventListener('submit',async(event)=>{event.preventDefault();try{await api(currentRoutes.adminApiBasePath + '/password',{method:'POST',body:JSON.stringify({password:el('admin-password').value})});el('admin-password').value='';rememberMessage('passwordStatus','passwordRotated');await loadOverview();}catch(error){rememberMessage('passwordStatus',null,error.message);}});
+el('passwordForm').addEventListener('submit',async(event)=>{
+  event.preventDefault();
+  const button=event.currentTarget.querySelector('button[type="submit"]');
+  if(button.disabled)return;
+  const password=el('admin-password').value;
+  button.disabled=true;
+  try{
+    if(!await confirmAction('password',overview?.settings?.primaryDomain||location.hostname,currentLang))return;
+    await api(currentRoutes.adminApiBasePath+'/password',{method:'POST',body:JSON.stringify({password})});
+    el('admin-password').value='';rememberMessage('passwordStatus','passwordRotated');await loadOverview();
+  }catch(error){rememberMessage('passwordStatus',null,error.message);}
+  finally{button.disabled=false;}
+});
 
 async function initDashboard(){
   try{
@@ -958,6 +989,10 @@ function createDashboard(tunnelManager, runtimeConfig, options = {}) {
       return;
     }
     const requestGeneration = credentialGeneration;
+    if (req.method === 'GET' && pathname === routes.adminApiBasePath + '/confirmation.js') {
+      res.writeHead(200, { ...JSON_SECURITY_HEADERS, 'Content-Type': 'application/javascript; charset=utf-8' });
+      res.end(confirmationScript); return;
+    }
 
     if (req.method === 'POST' && (!isSameOriginMutation(req)
       || !/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] || ''))) {
@@ -997,7 +1032,7 @@ function createDashboard(tunnelManager, runtimeConfig, options = {}) {
         sendJson(res, 503, { error: 'Client key management is unavailable.' }); return;
       }
       if (req.method === 'GET') {
-        sendJson(res, 200, { keys: store.list(), freeTcpPortCount: store.getFreeTcpPortCount() }); return;
+        sendJson(res, 200, { keys: store.list(), freeTcpPortCount: store.getFreeTcpPortCount(), allowedPortList: store.allowedPortList }); return;
       }
       let payload;
       try { payload = await parseJsonBody(req); }
@@ -1009,7 +1044,7 @@ function createDashboard(tunnelManager, runtimeConfig, options = {}) {
           }
           if (pathname === clientKeysPath) {
             const result = await store.issue(payload.name, { type: payload.type ?? 'desktop', visitorAuth: payload.visitorAuth === undefined ? true : payload.visitorAuth,
-              tcpPortCount: payload.tcpPortCount });
+              tcpPortCount: payload.tcpPortCount, tcpPorts: payload.tcpPorts });
             sendJson(res, 201, { ...result, freeTcpPortCount: store.getFreeTcpPortCount() }); return;
           }
           const [id, action] = clientKeyAction;
@@ -1019,7 +1054,7 @@ function createDashboard(tunnelManager, runtimeConfig, options = {}) {
           }
           if (action === 'tcp-ports' || action === 'release-tcp-ports') {
             const key = action === 'tcp-ports'
-              ? await store.setTcpPortCount(id, payload.tcpPortCount)
+              ? await store.setTcpPortPolicy(id, payload)
               : await store.releaseRevokedTcpPorts(id);
             sendJson(res, key ? 200 : 404, key ? { key, freeTcpPortCount: store.getFreeTcpPortCount() } : { error: 'Client key was not found.' }); return;
           }
@@ -1031,6 +1066,7 @@ function createDashboard(tunnelManager, runtimeConfig, options = {}) {
       } catch (error) {
         sendJson(res, error.code === 'EACCESSKEYINPUT' ? 400 : 500, {
           error: error.code === 'EACCESSKEYINPUT' ? error.message : 'Could not update client access keys.',
+          ...(error.customPortError ? { customPortError: error.customPortError, port: error.port } : {}),
           ...(Number.isInteger(error.maxTcpPortCount)
             ? { maxTcpPortCount: error.maxTcpPortCount, freeTcpPortCount: error.freeTcpPortCount, requestedPortReserved: error.requestedPortReserved } : {}),
         });

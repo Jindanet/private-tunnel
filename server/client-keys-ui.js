@@ -1,11 +1,15 @@
 function tcpPolicyFields(prefix) {
   return `<div class="tcp-fields"><div class="field"><label for="${prefix}Mode" data-i18n="clientTcpMode">TCP allocation</label>
-    <select id="${prefix}Mode" class="select" aria-describedby="${prefix}ModeHint ${prefix}Error"><option value="dynamic" data-i18n="clientTcpDynamic">Dynamic</option><option value="reserved" data-i18n="clientTcpReserved">Reserve ports</option></select>
+    <select id="${prefix}Mode" class="select" aria-describedby="${prefix}ModeHint ${prefix}Error"><option value="dynamic" data-i18n="clientTcpDynamic">Dynamic</option><option value="reserved" data-i18n="clientTcpReserved">Reserve by count</option><option value="custom" data-i18n="clientTcpCustom">Custom port numbers</option></select>
     <small id="${prefix}ModeHint"></small></div>
     <div class="field" id="${prefix}CountField" hidden><label for="${prefix}Count" data-i18n="clientTcpCountLabel">Total ports to reserve</label>
     <div class="tcp-quantity"><input id="${prefix}Count" type="number" inputmode="numeric" min="0" max="64512" step="1" value="1" required disabled aria-describedby="${prefix}Hint ${prefix}Error">
     <span aria-hidden="true" data-i18n="clientTcpUnit">ports</span></div>
-    <small id="${prefix}Hint" data-i18n="clientTcpCountHint">Enter 2 for two ports, or 0 to disable TCP. Select a specific reserved port in the client.</small></div></div>
+    <small id="${prefix}Hint" data-i18n="clientTcpCountHint">Enter 2 for two ports, or 0 to disable TCP. Select a specific reserved port in the client.</small></div>
+    <div class="field" id="${prefix}ListField" hidden><label for="${prefix}List" data-i18n="clientTcpList">TCP port numbers</label>
+    <input id="${prefix}List" type="text" required disabled autocomplete="off" spellcheck="false" aria-describedby="${prefix}ListHint ${prefix}Selected ${prefix}ModeHint ${prefix}Error">
+    <small id="${prefix}ListHint" data-i18n="clientTcpListHint">Separate numbers with spaces or commas.</small>
+    <small id="${prefix}Selected" role="status"></small></div></div>
     <div id="${prefix}Feedback"><p class="key-form-error" id="${prefix}Error" role="alert"></p></div>`;
 }
 
@@ -59,7 +63,13 @@ const clientKeysPanel = `
 
 const clientKeysBehavior = String.raw`
 Object.assign(I18N.en,{
-  clientTcpMode:'TCP allocation',clientTcpDynamic:'Dynamic',clientTcpReserved:'Reserve ports',
+  clientTcpMode:'TCP allocation',clientTcpDynamic:'Dynamic',clientTcpReserved:'Reserve by count',clientTcpCustom:'Custom port numbers',
+  clientTcpList:'TCP port numbers',clientTcpListHint:'Separate numbers with spaces or commas.',clientTcpSelected:'{count} ports selected',
+  clientTcpAllowed:'Allowed on this server: {ranges}',clientTcpCustomStatus:'TCP: {count} custom ({ports})',
+  clientTcp_invalid:'Enter whole port numbers from 1024 to 65535, separated by spaces or commas.',
+  clientTcp_duplicate:'Port {port} appears twice. Enter it once.',clientTcp_outside:'Port {port} is outside TCP_ALLOWED_PORTS. Choose an allowed port or update the server configuration.',
+  clientTcp_owned:'Another key reserves port {port}. Choose another port.',clientTcp_busy:'The server cannot bind port {port}. Check its listeners and OS port exclusions, or choose another port.',
+  clientTcp_active:'This key is using port {port}. Keep it in the list or stop that tunnel before saving.',
   clientTcpCountHint:'Enter 2 for two ports, or 0 to disable TCP. Select a specific reserved port in the client.',clientTcpEdit:'Edit TCP ports',clientTcpEditNamed:'Edit TCP ports for {name}',
   clientKeyListTitle:'Existing keys',clientTcpUnit:'ports',clientTcpCountLabel:'Total ports to reserve',
   clientTcpDynamicHint:'The server assigns an available port when a tunnel starts.',
@@ -71,7 +81,6 @@ Object.assign(I18N.en,{
   clientTcpInvalidCount:'Enter a TCP port count from 0 to 64512, or choose Dynamic.',clientTcpInsufficient:'There are not enough free TCP ports to reserve that count.',
   clientTcpActive:'Stop the active TCP tunnels for this key before changing its port policy.',
   clientTcpRelease:'Release reserved TCP ports',clientTcpReleaseNamed:'Release reserved TCP ports for {name}',
-  clientTcpReleaseConfirm:'Release the reserved TCP ports for {name}? Other keys can use these ports after release.',
   clientTcpReleasing:'Releasing reserved TCP ports…',clientTcpReleased:'Reserved TCP ports released.',
   clientTcpReleaseBusy:'Wait for the revoked key to disconnect before releasing its TCP ports.',
   deviceVisitorRequired:'Require visitor password',deviceVisitorPolicyHint:'Turn off when your firmware handles sign-in. The public URL then opens directly; your firmware controls access.',deviceVisitorSaving:'Saving visitor access…',deviceVisitorSaved:'Visitor access saved. The change applies immediately; the board does not need a new connection key.',deviceVisitorNamed:'Require visitor password for {name}',
@@ -92,7 +101,13 @@ Object.assign(I18N.en,{
   fieldTunnelToken:'Legacy shared key',legacySharedAccess:'Advanced: shared-key compatibility',legacySharedHint:'Unused by default. ALLOW_SHARED_TUNNEL_TOKEN=true enables this key for migration. Everyone using it shares one owner; use separate client keys above for new connections.'
 });
 Object.assign(I18N.th,{
-  clientTcpMode:'การจัดสรรพอร์ต TCP',clientTcpDynamic:'Dynamic',clientTcpReserved:'จองพอร์ต',
+  clientTcpMode:'การจัดสรรพอร์ต TCP',clientTcpDynamic:'Dynamic',clientTcpReserved:'จองตามจำนวน',clientTcpCustom:'กำหนดเลขพอร์ตเอง',
+  clientTcpList:'หมายเลขพอร์ต TCP',clientTcpListHint:'คั่นแต่ละเลขด้วยช่องว่างหรือจุลภาค',clientTcpSelected:'เลือกแล้ว {count} พอร์ต',
+  clientTcpAllowed:'พอร์ตที่เซิร์ฟเวอร์อนุญาต: {ranges}',clientTcpCustomStatus:'กำหนดเอง {count} พอร์ต ({ports})',
+  clientTcp_invalid:'กรอกเลขพอร์ตจำนวนเต็มตั้งแต่ 1024 ถึง 65535 คั่นด้วยช่องว่างหรือจุลภาค',
+  clientTcp_duplicate:'กรอกพอร์ต {port} ซ้ำ ให้เก็บเลขนี้ไว้ครั้งเดียว',clientTcp_outside:'พอร์ต {port} อยู่นอกช่วง TCP_ALLOWED_PORTS เลือกพอร์ตในช่วงที่อนุญาต หรือแก้ค่าที่เซิร์ฟเวอร์',
+  clientTcp_owned:'คีย์อื่นจองพอร์ต {port} ไว้แล้ว ให้เลือกเลขอื่น',clientTcp_busy:'เซิร์ฟเวอร์เปิดพอร์ต {port} ไม่ได้ ตรวจว่าแอปอื่นใช้อยู่หรือระบบปฏิบัติการกันพอร์ตไว้ หรือเลือกเลขอื่น',
+  clientTcp_active:'คีย์นี้กำลังใช้พอร์ต {port} ให้เก็บเลขนี้ไว้ในรายการหรือหยุด tunnel นั้นก่อนบันทึก',
   clientTcpCountHint:'กรอก 2 เพื่อจองสองพอร์ต หรือ 0 เพื่อปิด TCP เลือกหมายเลขพอร์ตที่จองแล้วได้ในไคลเอนต์',clientTcpEdit:'แก้พอร์ต TCP',clientTcpEditNamed:'แก้พอร์ต TCP ของ {name}',
   clientKeyListTitle:'คีย์ที่สร้างแล้ว',clientTcpUnit:'พอร์ต',clientTcpCountLabel:'จำนวนพอร์ตที่ต้องการจองทั้งหมด',
   clientTcpDynamicHint:'เซิร์ฟเวอร์เลือกพอร์ตที่ว่างให้เมื่อเริ่ม tunnel',
@@ -104,7 +119,6 @@ Object.assign(I18N.th,{
   clientTcpInvalidCount:'กรอกจำนวนพอร์ต TCP ตั้งแต่ 0 ถึง 64512 หรือเลือก Dynamic',clientTcpInsufficient:'พอร์ต TCP ว่างไม่พอตามจำนวนที่ขอจอง',
   clientTcpActive:'หยุด TCP tunnel ที่ใช้งานด้วยคีย์นี้ก่อนเปลี่ยนการจัดสรรพอร์ต',
   clientTcpRelease:'คืนพอร์ต TCP ที่จองไว้',clientTcpReleaseNamed:'คืนพอร์ต TCP ที่จองไว้ของ {name}',
-  clientTcpReleaseConfirm:'คืนพอร์ต TCP ที่จองไว้ของ {name} หรือไม่? คีย์อื่นจะใช้พอร์ตเหล่านี้ได้หลังคืน',
   clientTcpReleasing:'กำลังคืนพอร์ต TCP…',clientTcpReleased:'คืนพอร์ต TCP ที่จองไว้แล้ว',
   clientTcpReleaseBusy:'รอให้ tunnel ของคีย์ที่เพิกถอนตัดการเชื่อมต่อก่อนคืนพอร์ต TCP',
   deviceVisitorRequired:'ให้ผู้ชมกรอกรหัสผ่านก่อนเข้าเว็บ',deviceVisitorPolicyHint:'ปิดเมื่อเฟิร์มแวร์มีหน้าเข้าสู่ระบบเอง ที่อยู่สาธารณะจะเปิดตรงไปที่บอร์ด และเฟิร์มแวร์เป็นผู้ควบคุมสิทธิ์เข้าถึง',deviceVisitorSaving:'กำลังบันทึกการเข้าถึงของผู้ชม…',deviceVisitorSaved:'บันทึกแล้ว มีผลทันที บอร์ดไม่ต้องเปลี่ยนกุญแจเชื่อมต่อ',deviceVisitorNamed:'ให้ผู้ชมกรอกรหัสผ่านก่อนเข้าเว็บของ {name}',
@@ -130,8 +144,10 @@ let clientKeysLoading=false;
 let clientKeysBusy=false;
 let clientKeysMessage='clientKeysReady';
 let clientKeysSecretGeneration=0;
+let pendingCredentialName='';
 let clientTcpEditId=null;
 let freeTcpPortCount=null;
+let allowedPortList='';
 const tcpFormErrors=new Map();
 
 function renderTcpError(prefix){
@@ -141,7 +157,7 @@ function renderTcpError(prefix){
   if(parent!==message.parentElement)parent.appendChild(message);
   const text=error?t(error.message,error.values):'';
   if(message.textContent!==text)message.textContent=text;
-  for(const field of ['Mode','Count']){
+  for(const field of ['Mode','Count','List']){
     const input=el(prefix+field);
     if(error&&error.field===field)input.setAttribute('aria-invalid','true');
     else input.removeAttribute('aria-invalid');
@@ -155,6 +171,10 @@ function setTcpFormError(prefix,message,field,values){
 }
 
 function reportTcpError(prefix,error){
+  if(error.customPortError){
+    setTcpFormError(prefix,'clientTcp_'+error.customPortError,'List',{port:error.port});
+    return;
+  }
   const message=clientKeyErrorMessage(error,'clientKeySaveFailed');
   let field='';
   if(message==='clientTcpInsufficient'||message==='clientTcpInvalidCount')field='Count';
@@ -174,14 +194,37 @@ function updateTcpPolicyFields(prefix,disabled){
   mode.disabled=disabled;
   el(prefix+'CountField').hidden=!reserved;
   el(prefix+'Count').disabled=disabled||!reserved;
+  const custom=mode.value==='custom';
+  el(prefix+'ListField').hidden=!custom;
+  el(prefix+'List').disabled=disabled||!custom;
   const hint=reserved?t('clientTcpReservedHint'):t('clientTcpDynamicHint');
-  el(prefix+'ModeHint').textContent=reserved&&Number.isInteger(freeTcpPortCount)
-    ? hint+' '+t('clientTcpPoolHint',{free:freeTcpPortCount.toLocaleString(LOCALE_MAP[currentLang]||'en-US')}) : hint;
+  const modeHint=el(prefix+'ModeHint');
+  if(custom)modeHint.textContent=allowedPortList?t('clientTcpAllowed',{ranges:allowedPortList}):'';
+  else if(reserved&&Number.isInteger(freeTcpPortCount))modeHint.textContent=hint+' '+t('clientTcpPoolHint',{free:freeTcpPortCount.toLocaleString(LOCALE_MAP[currentLang]||'en-US')});
+  else modeHint.textContent=hint;
+  if(custom)updateSelectedCount(prefix);
   renderTcpError(prefix);
 }
 
-function readTcpPortCount(prefix){
-  return el(prefix+'Mode').value==='dynamic' ? null : el(prefix+'Count').valueAsNumber;
+function listedPorts(prefix){
+  const value=el(prefix+'List').value.trim();
+  return value?value.split(/\s*,\s*|\s+/).map((part)=>/^\d{1,5}$/.test(part)?Number(part):NaN):[];
+}
+function updateSelectedCount(prefix){
+  const ports=listedPorts(prefix);
+  const count=new Set(ports.filter((p)=>p>=1024&&p<=65535)).size;
+  el(prefix+'Selected').textContent=t('clientTcpSelected',{count});
+}
+function readTcpPolicy(prefix){
+  const mode=el(prefix+'Mode').value;
+  if(mode==='custom'){
+    const ports=listedPorts(prefix);
+    if(!ports.length||ports.some((p)=>!Number.isInteger(p)||p<1024||p>65535)){
+      throw Object.assign(new Error('Invalid port list'),{customPortError:'invalid'});
+    }
+    return {tcpPorts:ports};
+  }
+  return {tcpPortCount:mode==='dynamic'?null:el(prefix+'Count').valueAsNumber};
 }
 
 function formatTcpPorts(ports){
@@ -197,16 +240,17 @@ function formatTcpPorts(ports){
 function tcpPolicySummary(key){
   if(key.tcpPorts===undefined)return t('clientTcpStatusDynamic');
   if(!key.tcpPorts.length)return t('clientTcpStatusDisabled');
-  return t('clientTcpStatusReserved',{count:key.tcpPorts.length,ports:formatTcpPorts(key.tcpPorts)});
+  return t(key.tcpPortMode==='custom'?'clientTcpCustomStatus':'clientTcpStatusReserved',{count:key.tcpPorts.length,ports:formatTcpPorts(key.tcpPorts)});
 }
 
 function openTcpPolicyEditor(key){
   clientTcpEditId=key.id;
   setTcpFormError('clientTcpEdit');
-  el('clientTcpEditMode').value=key.tcpPorts?'reserved':'dynamic';
+  el('clientTcpEditMode').value=key.tcpPortMode==='custom'?'custom':key.tcpPorts?'reserved':'dynamic';
   el('clientTcpEditCount').value=key.tcpPorts?.length??1;
+  el('clientTcpEditList').value=(key.tcpPorts||[]).join(', ');
   renderClientKeys();
-  el(key.tcpPorts?'clientTcpEditCount':'clientTcpEditMode').focus();
+  el(key.tcpPortMode==='custom'?'clientTcpEditList':key.tcpPorts?'clientTcpEditCount':'clientTcpEditMode').focus();
 }
 
 function closeTcpPolicyEditor(restoreFocus=false){
@@ -220,6 +264,7 @@ function closeTcpPolicyEditor(restoreFocus=false){
 }
 
 function clearClientKeySecret(){
+  delete el('clientKeySecretPanel').dataset.keyId;
   el('deviceVisitorSecret').value='';el('deviceVisitorSecret').type='password';el('deviceVisitorPanel').hidden=true;
   el('deviceVisitorShow').setAttribute('aria-pressed','false');el('deviceVisitorShow').textContent=t('showKey');
   clientKeysSecretGeneration+=1;
@@ -276,7 +321,7 @@ function renderClientKeys(){
         button.addEventListener('click',()=>openTcpPolicyEditor(key));actions.appendChild(button);
       }
       ['rotate','revoke'].forEach((action)=>{
-        const button=create('button',action==='revoke'?'btn danger':'btn secondary',t(action==='revoke'?'clientKeyRevoke':'clientKeyRotate'));
+        const button=create('button','btn danger',t(action==='revoke'?'clientKeyRevoke':'clientKeyRotate'));
         button.type='button';button.dataset.keyAction=action;
         button.disabled=clientKeysBusy||clientKeysLoading;
         button.setAttribute('aria-label',t(action==='revoke'?'clientKeyRevokeNamed':'clientKeyRotateNamed',{name:key.name}));
@@ -290,9 +335,7 @@ function renderClientKeys(){
       button.type='button';button.dataset.keyAction='release-tcp-ports';
       button.disabled=clientKeysBusy||clientKeysLoading;
       button.setAttribute('aria-label',t('clientTcpReleaseNamed',{name:key.name}));
-      button.addEventListener('click',()=>{
-        if(window.confirm(t('clientTcpReleaseConfirm',{name:key.name})))changeClientKey(key.id,'release-tcp-ports');
-      });
+      button.addEventListener('click',()=>changeClientKey(key.id,'release-tcp-ports'));
       actions.appendChild(button);row.appendChild(actions);
     }
     target.appendChild(row);
@@ -327,6 +370,7 @@ async function loadClientKeys(){
   try{
     const payload=await api(currentRoutes.adminApiBasePath+'/client-keys');
     freeTcpPortCount=payload.freeTcpPortCount;
+    allowedPortList=payload.allowedPortList||'';
     clientKeysData=Array.isArray(payload.keys)?payload.keys:[];clientKeysLoaded=true;clientKeysMessage='clientKeysReady';
   }catch(error){clientKeysMessage=clientKeyErrorMessage(error,'clientKeyLoadFailed');}
   finally{clientKeysLoading=false;renderClientKeys();}
@@ -335,32 +379,43 @@ function revealClientKey(result,generation){
   if(generation!==clientKeysSecretGeneration||!el('pSettings').classList.contains('active')){
     clientKeysMessage='clientKeySecretCleared';return;
   }
+  clearClientKeySecret();
+  el('clientKeySecretPanel').dataset.keyId=result.key.id;
   el('clientKeySecret').value=result.token;
   el('deviceVisitorSecret').value=result.visitorToken||'';el('deviceVisitorPanel').hidden=!result.visitorToken;
   el('clientKeySecretOwner').textContent=result.key.name;
   el('clientKeySecretPanel').hidden=false;
 }
+function credentialToDiscard(){
+  return pendingCredentialName||el('clientKeySecretOwner').textContent;
+}
 async function issueClientKey(){
   if(clientKeysBusy||clientKeysLoading)return;
-  clearClientKeySecret();
+  const name=el('clientKeyName').value.trim();
+  if(!name){clientKeysMessage='clientKeyNameError';renderClientKeys();el('clientKeyName').focus();return;}
+  const type=el('clientKeyType').value;
+  const visitorAuth=el('clientKeyVisitorAuth').checked;
+  if(!el('clientKeySecretPanel').hidden&&!await confirmAction('discard',el('clientKeySecretOwner').textContent,currentLang))return;
+  if(type==='device'&&!visitorAuth&&!await confirmAction('publicDevice',name,currentLang))return;
   setTcpFormError('clientTcpIssue');
   const generation=clientKeysSecretGeneration;
-  clientKeysBusy=true;clientKeysMessage='clientKeyCreating';renderClientKeys();
+  pendingCredentialName=name;clientKeysBusy=true;clientKeysMessage='clientKeyCreating';renderClientKeys();
   try{
-    const type=el('clientKeyType').value;
-    const fields=type==='device'?{visitorAuth:el('clientKeyVisitorAuth').checked}:{tcpPortCount:readTcpPortCount('clientTcpIssue')};
-    const result=await api(currentRoutes.adminApiBasePath+'/client-keys',{method:'POST',body:JSON.stringify({name:el('clientKeyName').value,type,...fields})});
+    const fields=type==='device'?{visitorAuth}:readTcpPolicy('clientTcpIssue');
+    const result=await api(currentRoutes.adminApiBasePath+'/client-keys',{method:'POST',body:JSON.stringify({name,type,...fields})});
     freeTcpPortCount=result.freeTcpPortCount;
     clientKeysData.push(result.key);clientKeysLoaded=true;el('clientKeyName').value='';clientKeysMessage='clientKeyIssued';
     el('clientTcpIssueMode').value='dynamic';el('clientTcpIssueCount').value='1';
+    el('clientTcpIssueList').value='';
     revealClientKey(result,generation);
   }catch(error){
     clientKeysMessage=clientKeyErrorMessage(error,'clientKeySaveFailed');
-    if(clientKeysMessage.startsWith('clientTcp')){
+    if(error.customPortError||clientKeysMessage.startsWith('clientTcp')){
       reportTcpError('clientTcpIssue',error);
       clientKeysMessage='';
     }
   }finally{
+    pendingCredentialName='';
     clientKeysBusy=false;renderClientKeys();
     const field=tcpFormErrors.get('clientTcpIssue')?.field;
     if(field&&el('pSettings').classList.contains('active'))el('clientTcpIssue'+field).focus();
@@ -370,13 +425,29 @@ async function issueClientKey(){
 async function saveTcpPolicy(){
   if(clientKeysBusy||clientKeysLoading||!clientTcpEditId)return;
   const id=clientTcpEditId;
-  const tcpPortCount=readTcpPortCount('clientTcpEdit');
   setTcpFormError('clientTcpEdit');
   clientKeysBusy=true;clientKeysMessage='';renderClientKeys();
   el('clientTcpEditSave').textContent=t('clientTcpSaving');
   try{
+    const policy=readTcpPolicy('clientTcpEdit');
+    const key=clientKeysData.find((entry)=>entry.id===id);
+    if(!key)return;
+    const previous=key.tcpPorts||[];
+    const retained=new Set(policy.tcpPorts||[]);
+    const removed=policy.tcpPorts ? previous.filter((port)=>!retained.has(port))
+      : policy.tcpPortCount===null ? previous : [];
+    const shrinking=Number.isInteger(policy.tcpPortCount)&&policy.tcpPortCount<previous.length;
+    const disabling=policy.tcpPortCount===0&&key.tcpPorts?.length!==0;
+    const limiting=key.tcpPorts===undefined&&policy.tcpPortCount!==null;
+    if(removed.length||shrinking||disabling||limiting){
+      let detail=disabling?(currentLang==='th'?'คีย์นี้จะเปิด TCP tunnel ใหม่ไม่ได้':'This key will no longer be able to open TCP tunnels.'): '';
+      if(removed.length)detail+=' '+(currentLang==='th'?'พอร์ตที่จะคืน ':'Ports to release: ')+formatTcpPorts(removed);
+      else if(shrinking)detail+=' '+(currentLang==='th'?'จำนวนพอร์ตที่จะคืน ':'Reservations to release: ')+(previous.length-policy.tcpPortCount);
+      else if(limiting&&!disabling)detail=(currentLang==='th'?'พอร์ตที่ใช้ได้หลังยืนยัน ':'Available after confirmation: ')+(policy.tcpPorts?formatTcpPorts(policy.tcpPorts):t('clientTcpSelected',{count:policy.tcpPortCount}));
+      if(!await confirmAction('tcp',key.name,currentLang,detail))return;
+    }
     const result=await api(currentRoutes.adminApiBasePath+'/client-keys/'+encodeURIComponent(id)+'/tcp-ports',
-      {method:'POST',body:JSON.stringify({tcpPortCount})});
+      {method:'POST',body:JSON.stringify(policy)});
     freeTcpPortCount=result.freeTcpPortCount;
     clientKeysData=clientKeysData.map((key)=>key.id===id?result.key:key);clientKeysMessage='clientTcpSaved';
     closeTcpPolicyEditor();
@@ -395,8 +466,18 @@ async function saveTcpPolicy(){
 async function changeClientKey(id,action){
   if(clientKeysBusy||clientKeysLoading)return;
   const releasing=action==='release-tcp-ports';
-  clearClientKeySecret();
+  const key=clientKeysData.find((entry)=>entry.id===id);
+  if(!key)return;
+  const confirmKind=releasing?'release':action==='rotate'&&key.type==='device'?'rotateDevice':action;
+  const panel=el('clientKeySecretPanel');
+  let detail=releasing?formatTcpPorts(key.tcpPorts||[]):'';
+  if(action==='rotate'&&!panel.hidden&&panel.dataset.keyId!==id){
+    const owner=el('clientKeySecretOwner').textContent;
+    detail=currentLang==='th'?'คัดลอกรหัสของ '+owner+' ก่อนยืนยัน รหัสใหม่จะแสดงแทนที่':'Copy the displayed credentials for '+owner+' first. The new key will replace them on screen.';
+  }
+  if(!await confirmAction(confirmKind,key.name,currentLang,detail))return;
   const generation=clientKeysSecretGeneration;
+  if(action==='rotate')pendingCredentialName=key.name;
   clientKeysBusy=true;clientKeysMessage=releasing?'clientTcpReleasing':action==='rotate'?'clientKeyRotating':'clientKeyRevoking';renderClientKeys();
   try{
     const result=await api(currentRoutes.adminApiBasePath+'/client-keys/'+encodeURIComponent(id)+'/'+action,{method:'POST',body:'{}'});
@@ -404,12 +485,17 @@ async function changeClientKey(id,action){
     clientKeysData=clientKeysData.map((key)=>key.id===id?result.key:key);
     clientKeysMessage=releasing?'clientTcpReleased':action==='rotate'?'clientKeyRotated':'clientKeyRevokedDone';
     if(action==='rotate')revealClientKey(result,generation);
+    if(action==='revoke'&&panel.dataset.keyId===id)clearClientKeySecret();
   }catch(error){clientKeysMessage=clientKeyErrorMessage(error,'clientKeySaveFailed');}
-  finally{clientKeysBusy=false;renderClientKeys();}
+  finally{pendingCredentialName='';clientKeysBusy=false;renderClientKeys();}
 }
 async function changeDeviceVisitorAuth(id,enabled){
   if(clientKeysBusy||clientKeysLoading)return;
-  clearClientKeySecret();clientKeysBusy=true;clientKeysMessage='deviceVisitorSaving';renderClientKeys();
+  const key=clientKeysData.find((entry)=>entry.id===id);
+  if(!key)return;
+  renderClientKeys();
+  if(!await confirmAction(enabled?'privateDevice':'publicDevice',key.name,currentLang))return;
+  clientKeysBusy=true;clientKeysMessage='deviceVisitorSaving';renderClientKeys();
   try{
     const result=await api(currentRoutes.adminApiBasePath+'/client-keys/'+encodeURIComponent(id)+'/visitor-auth',{method:'POST',body:JSON.stringify({enabled})});
     clientKeysData=clientKeysData.map((key)=>key.id===id?result.key:key);clientKeysMessage='deviceVisitorSaved';
@@ -422,6 +508,8 @@ for(const prefix of ['clientTcpIssue','clientTcpEdit']){
   el(prefix+'Mode').addEventListener('change',()=>{setTcpFormError(prefix);updateTcpPolicyFields(prefix,clientKeysBusy);});
   el(prefix+'Count').addEventListener('input',()=>setTcpFormError(prefix));
   el(prefix+'Count').addEventListener('invalid',()=>setTcpFormError(prefix,'clientTcpInvalidCount','Count'));
+  el(prefix+'List').addEventListener('input',()=>{setTcpFormError(prefix);updateSelectedCount(prefix);});
+  el(prefix+'List').addEventListener('invalid',()=>setTcpFormError(prefix,'clientTcp_invalid','List'));
 }
 el('clientTcpEditForm').addEventListener('submit',(event)=>{event.preventDefault();saveTcpPolicy();});
 el('clientTcpEditCancel').addEventListener('click',()=>closeTcpPolicyEditor(true));
@@ -435,7 +523,10 @@ el('clientKeyCopy').addEventListener('click',async()=>{
   catch{el('clientKeySecret').focus();el('clientKeySecret').select();clientKeysMessage='clientKeyCopyFailed';}
   renderClientKeys();
 });
-el('clientKeyDismiss').addEventListener('click',()=>{clearClientKeySecret();el('clientKeyName').focus();});
+el('clientKeyDismiss').addEventListener('click',async()=>{
+  if(!await confirmAction('discard',el('clientKeySecretOwner').textContent,currentLang))return;
+  clearClientKeySecret();el('clientKeyName').focus();
+});
 el('deviceVisitorShow').addEventListener('click',()=>{
   const input=el('deviceVisitorSecret');const show=input.type==='password';input.type=show?'text':'password';
   el('deviceVisitorShow').setAttribute('aria-pressed',String(show));el('deviceVisitorShow').textContent=t(show?'hideKey':'showKey');
@@ -446,7 +537,9 @@ el('deviceVisitorCopy').addEventListener('click',async()=>{
   renderClientKeys();
 });
 const clientKeysPreviousSwitchTab=switchTab;
-switchTab=function(name){
+switchTab=async function(name){
+  const owner=credentialToDiscard();
+  if(name!=='settings'&&owner&&!await confirmAction('discard',owner,currentLang))return;
   if(name!=='settings'){clearClientKeySecret();closeTcpPolicyEditor();}
   clientKeysPreviousSwitchTab(name);
   if(name==='settings')loadClientKeys();
@@ -454,6 +547,13 @@ switchTab=function(name){
 const clientKeysPreviousRenderSettings=renderSettings;
 renderSettings=function(){clientKeysPreviousRenderSettings();renderClientKeys();};
 window.addEventListener('pagehide',()=>clearClientKeySecret());
+document.querySelector('.logout').addEventListener('click',async(event)=>{
+  const owner=credentialToDiscard();
+  if(!owner)return;
+  event.preventDefault();
+  const url=event.currentTarget.href;
+  if(await confirmAction('discard',owner,currentLang))location.assign(url);
+});
 `;
 
 module.exports = { clientKeysPanel, clientKeysBehavior, clientKeysStyles };

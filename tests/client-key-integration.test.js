@@ -342,7 +342,7 @@ test('native device wire uses a separate key, visitor authentication, bounded bo
   assert.ok(cancellations >= 1, 'Oversized chunked upload cancels its device stream');
 });
 
-test('gateway uses Admin TCP counts and protects offline reservations from dynamic or foreign keys', { timeout: 20000 }, async (t) => {
+test('gateway accepts custom TCP lists and counts and protects reservations from dynamic or foreign keys', { timeout: 20000 }, async (t) => {
   const probes = Array.from({ length: 3 }, () => net.createServer());
   const releaseProbes = () => Promise.all(probes.filter((server) => server.listening)
     .map((server) => new Promise((resolve) => server.close(resolve))));
@@ -352,8 +352,11 @@ test('gateway uses Admin TCP counts and protects offline reservations from dynam
   const localPort = await listen(local);
   const remote = await gateway(t, { TCP_BIND_HOST: LOOPBACK, TCP_ALLOWED_PORTS: allowed.join(',') });
   await releaseProbes();
-  const creation = await remote.admin(KEYS, { method: 'POST', data: { name: 'Reserved', tcpPortCount: 2 } });
+  const exact = [allowed[2], allowed[0]];
+  const creation = await remote.admin(KEYS, { method: 'POST', data: { name: 'Reserved', tcpPorts: exact } });
   assert.equal(creation.status, 201);
+  assert.equal(creation.data.key.tcpPortMode, 'custom');
+  assert.deepEqual(creation.data.key.tcpPorts, exact);
   const owner = creation.data;
   const dynamic = await remote.issue('Dynamic');
   const pinned = owner.key.tcpPorts.at(-1);
@@ -367,6 +370,9 @@ test('gateway uses Admin TCP counts and protects offline reservations from dynam
   assert.equal(fixed.assignment.url, 'apps.example.test:' + pinned);
   const policyPath = KEYS + '/' + owner.key.id + '/tcp-ports';
   const resize = (tcpPortCount) => remote.admin(policyPath, { method: 'POST', data: { tcpPortCount } });
+  const changeList = (tcpPorts) => remote.admin(policyPath, { method: 'POST', data: { tcpPorts } });
+  assert.equal((await changeList([pinned, unreserved])).data.customPortError, 'busy');
+  assert.deepEqual((await changeList([pinned])).data.key.tcpPorts, [pinned]);
   assert.equal((await resize(3)).status, 400, 'A live dynamic binding cannot be reserved');
   assert.deepEqual((await resize(1)).data.key.tcpPorts, [pinned], 'A decrease keeps the active port');
   assert.equal((await resize(0)).status, 400, 'A policy change cannot release an active port');

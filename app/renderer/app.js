@@ -47,7 +47,6 @@ const I18N = {
     profileUpdated: 'Settings saved. They will be used the next time you start a service.',
     serverProfile: 'Server settings', serverProfileSub: 'Saved details are used the next time you start a service.',
     start: 'Start sharing', retry: 'Try again', stop: 'Stop sharing', delete: 'Remove',
-    deleteConfirm: 'Remove "{name}"? Sharing will stop and its saved settings will be deleted.',
     copy: 'Copy address', copied: 'Address copied',
     statusStopped: 'Stopped', statusOnline: 'Sharing', statusConnecting: 'Connecting', statusReconnecting: 'Reconnecting', statusError: 'Needs attention',
     notStarted: 'Your public address will appear here when you start sharing.',
@@ -130,7 +129,6 @@ const I18N = {
     profileUpdated: 'บันทึกแล้ว ระบบจะใช้ข้อมูลนี้ในการเริ่มแชร์ครั้งถัดไป',
     serverProfile: 'ตั้งค่าเซิร์ฟเวอร์', serverProfileSub: 'ระบบจะใช้ข้อมูลที่บันทึกไว้ในการเริ่มแชร์ครั้งถัดไป',
     start: 'เริ่มแชร์', retry: 'ลองอีกครั้ง', stop: 'หยุดแชร์', delete: 'ลบ',
-    deleteConfirm: 'ลบบริการ “{name}” หรือไม่? ระบบจะหยุดแชร์และลบการตั้งค่าที่บันทึกไว้ของบริการนี้',
     copy: 'คัดลอกที่อยู่', copied: 'คัดลอกที่อยู่แล้ว',
     statusStopped: 'หยุดอยู่', statusOnline: 'กำลังแชร์', statusConnecting: 'กำลังเชื่อมต่อ', statusReconnecting: 'กำลังเชื่อมต่อใหม่', statusError: 'ต้องแก้ไข',
     notStarted: 'ที่อยู่สาธารณะจะปรากฏที่นี่หลังเริ่มแชร์',
@@ -393,6 +391,14 @@ async function saveProfile(prefix) {
       payload.serverUrl = validation.normalizedUrl;
       $(prefix + '-url').value = payload.serverUrl;
     }
+    if (prefix === 'settings' && (config.serverUrl !== payload.serverUrl || config.token !== payload.token)) {
+      const host = new URL(payload.serverUrl).host;
+      const detail = currentLang === 'th' ? 'แอปจะส่งคีย์ไปที่ ' + host : 'The app will send the key to ' + host;
+      if (!await confirmAction('profile', host, currentLang, detail)) {
+        setRememberedStatus(prefix, null);
+        return false;
+      }
+    }
     if (typeof window.api.testServerProfile === 'function') {
       const check = await window.api.testServerProfile(payload);
       if (!check?.ok) {
@@ -547,7 +553,11 @@ function makeCard(tunnel) {
       ? 'ระบบจะขอสิทธิ์ผู้ดูแลและเก็บกุญแจแยกในไฟล์ส่วนตัวสำหรับ service เปลี่ยนเซิร์ฟเวอร์หรือกุญแจแล้วให้ปิดและเปิดตัวเลือกนี้ใหม่'
       : 'Requires administrator approval and a separate private service key file. Turn off and on again after changing the server or key.');
     hint.id = 'startup-hint-' + tunnel.id;
-    toggle.addEventListener('change', () => doStartup(tunnel.id, toggle.checked));
+    toggle.addEventListener('change', () => {
+      const enabled = toggle.checked;
+      toggle.checked = Boolean(tunnel.startup);
+      doStartup(tunnel.id, enabled);
+    });
     startup.append(label, hint);
     card.append(startup);
   }
@@ -614,6 +624,8 @@ async function doStart(id) {
 
 async function doStop(id) {
   if (pendingActions.has(id)) return;
+  const tunnel = (config.tunnels || []).find((item) => item.id === id);
+  if (!tunnel || !await confirmAction('stop', tunnel.name || id, currentLang)) return;
   pendingActions.add(id);
   const state = stateFor(id);
   state.actionError = null;
@@ -634,7 +646,7 @@ async function doStop(id) {
 async function doStartup(id, enabled) {
   if (pendingActions.has(id)) return;
   const tunnel = (config.tunnels || []).find((item) => item.id === id);
-  if (!tunnel) return;
+  if (!tunnel || !await confirmAction(enabled ? 'bootOn' : 'bootOff', tunnel.name || id, currentLang)) return;
   pendingActions.add(id);
   const state = stateFor(id);
   state.actionError = null;
@@ -657,7 +669,7 @@ async function doStartup(id, enabled) {
 async function doDel(id) {
   if (pendingActions.has(id)) return;
   const tunnel = (config.tunnels || []).find((item) => item.id === id);
-  if (!tunnel || !window.confirm(t('deleteConfirm', { name: tunnel.name }))) return;
+  if (!tunnel || !await confirmAction('delete', tunnel.name || id, currentLang)) return;
   pendingActions.add(id);
   refreshCard(id);
   try {

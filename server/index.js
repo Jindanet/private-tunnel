@@ -70,7 +70,7 @@ function isLandingHost(hostname) {
 async function main() {
   await initDatabase();
   await refreshRuntimeConfig();
-  const accessKeyStore = createAccessKeyStore({ tcpAllowedPorts: runtimeConfig.tcpAllowedPorts,
+  const accessKeyStore = createAccessKeyStore({ tcpAllowedPorts: runtimeConfig.tcpAllowedPorts, tcpBindHost: runtimeConfig.tcpBindHost,
     getTcpBindings: () => tunnelManager.getTcpBindings() });
   const allowSharedToken = process.env.ALLOW_SHARED_TUNNEL_TOKEN === 'true';
   runtimeConfig.sharedTunnelTokenEnabled = allowSharedToken;

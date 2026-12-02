@@ -55,7 +55,11 @@ The Linux template [`deploy/private-tunnel.service`](../../deploy/private-tunnel
 
 Default `TCP_ALLOWED_PORTS=30000-40000` declares which ports can be allocated. Preopen that range in the host firewall, cloud firewall and any router/NAT. Occupied, reserved and disallowed ports are skipped while retaining the selected listener.
 
-In administrator **Settings → Client access keys**, choose **Dynamic** or **Reserve ports** when issuing a key. Enter a port count and the server selects free ports from `TCP_ALLOWED_PORTS`. Enter `0` to disable TCP for that key. Use **Edit TCP ports** to change existing keys. Increasing the count keeps the existing ports. Decreasing it releases idle reservations and rejects counts below the number of ports in use.
+In administrator **Settings → Client access keys**, new keys default to **Dynamic**. Choose **Reserve by count** to have the server select ports from `TCP_ALLOWED_PORTS`, or enter `0` to disable TCP for that key. Use **Edit TCP ports** to change existing keys. Increasing the count keeps existing ports. Decreasing it releases idle reservations and rejects counts below the number in use.
+
+Choose **Custom port numbers** to reserve an exact list, such as `52030, 52010, 52020`. Three numbers reserve three ports. To allow this example alongside the default pool, configure `TCP_ALLOWED_PORTS=30000-40000,52010,52020,52030`, restart the server, and open the chosen TCP ports in the firewall/NAT. Saving checks the entire list against the allowed ranges, other keys, live tunnels and the local bind address. One conflict rejects the entire change. The offline reservation applies within ptunnel. Another process can bind an idle port later.
+
+IANA leaves 49152–65535 for dynamic/private use. Applications and the OS may use numbers in this range too. [IANA port registry](https://www.iana.org/assignments/service-names-port-numbers/)
 
 Reservations persist while tunnels are offline and across restarts and key rotation. Dynamic keys draw from the unreserved pool. A reserved key can let the server choose from its allocation or pin an app to one port using **Public TCP port** or `ptunnel tcp 22 --public-port 30001`. A busy pinned port returns an error.
 

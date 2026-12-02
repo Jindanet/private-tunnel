@@ -11,7 +11,7 @@ function browserBridge() {
   const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const fixture = window.__rendererFixture = {
     config: { serverUrl: '', token: '', tunnels: [] },
-    checks: [], adds: [], saves: 0, pendingChecks: [], manualChecks: false,
+    checks: [], adds: [], saves: 0, profileTests: 0, stops: 0, deletes: 0, pendingChecks: [], manualChecks: false,
     startFailure: '', addFailure: '', checkFailure: '', serverFailure: false, startupFailure: '', cleanupPending: false,
     emitStatus: () => {}, emitRequest: () => {},
   };
@@ -24,6 +24,7 @@ function browserBridge() {
       return {ok: !Object.keys(errors).length, errors, normalizedUrl: serverUrl.startsWith('ws') ? serverUrl : 'wss://' + serverUrl + '/_private-tunnel/ws'};
     },
     testServerProfile: async () => {
+      fixture.profileTests++;
       await pause(30);
       return fixture.serverFailure ? {ok:false, message:'The saved token is invalid for this server.'} : {ok:true};
     },
@@ -50,14 +51,14 @@ function browserBridge() {
       fixture.emitStatus({id, status:'online', url:'https://shared.public.example.test'});
       return {ok:true};
     },
-    stopTunnel: async (id) => { fixture.emitStatus({id,status:'stopped',url:''}); return true; },
+    stopTunnel: async (id) => { fixture.stops++; fixture.emitStatus({id,status:'stopped',url:''}); return true; },
     setTunnelStartup: async ({id,enabled}) => {
       await pause(20);
       if(fixture.startupFailure)return {error:fixture.startupFailure};
       fixture.config.tunnels.find((tunnel)=>tunnel.id===id).startup=enabled;
       return {ok:true,enabled,cleanupPending:fixture.cleanupPending};
     },
-    deleteTunnel: async () => true,
+    deleteTunnel: async () => { fixture.deletes++; return true; },
     copyText: async (value) => { fixture.copied = value; },
     openExternal: async (value) => { fixture.opened = value; },
     onTunnelStatus: (callback) => { fixture.emitStatus = callback; },
@@ -73,6 +74,9 @@ async function startFixture() {
       '/app.js': ['text/javascript; charset=utf-8', () => fs.readFileSync(path.join(root, 'app.js'))],
       '/style.css': ['text/css; charset=utf-8', () => fs.readFileSync(path.join(root, 'style.css'))],
       '/test-bridge.js': ['text/javascript; charset=utf-8', () => bridge],
+      '/shared/confirm-action.js': ['text/javascript', () => fs.readFileSync(require.resolve('../shared/confirm-action'))],
+      '/node_modules/sweetalert2/dist/sweetalert2.min.js': ['text/javascript', () => fs.readFileSync(require.resolve('sweetalert2/dist/sweetalert2.min.js'))],
+      '/node_modules/sweetalert2/dist/sweetalert2.min.css': ['text/css', () => fs.readFileSync(require.resolve('sweetalert2/dist/sweetalert2.min.css'))],
     };
     const route = routes[new URL(req.url, 'http://localhost').pathname];
     if (!route) { res.writeHead(404); res.end(); return; }
@@ -249,18 +253,37 @@ async function browserChecks() {
   passed.push('one publication with same checked UUID');
 
   const id = fixture.adds[0].id;
+  const approveStartup = async () => {
+    const input=Swal.getInput();
+    ensure(input && Swal.getConfirmButton().disabled,'Boot change waits for the service name');
+    input.value=fixture.adds[0].name;
+    input.dispatchEvent(new Event('input'));
+    Swal.getConfirmButton().click();
+    await pause();
+  };
+  for(const action of ['delete','stop']){
+    document.querySelector('[data-action="'+action+'"]').click();
+    const input=Swal.getInput();
+    input.value='wrong name';input.dispatchEvent(new Event('input'));
+    ensure(Swal.getConfirmButton().disabled,'Wrong name blocks '+action);
+    Swal.clickCancel();
+    await pause();
+    ensure(fixture.stops===0 && fixture.deletes===0 && document.querySelector('.status-label').textContent==='Sharing','Cancelled '+action+' keeps sharing');
+  }
   const startupToggle=()=>document.querySelector('[data-action="startup"]');
   ensure(startupToggle()&&!startupToggle().checked,'Startup is opt-in per tunnel');
-  fixture.startupFailure='Administrator approval cancelled';startupToggle().click();
+  startupToggle().click();Swal.clickCancel();await pause();
+  ensure(!startupToggle().checked,'Cancelling the prompt keeps the original boot state');
+  fixture.startupFailure='Administrator approval cancelled';startupToggle().click();await approveStartup();
   await pause(40);
   ensure(!startupToggle().checked&&document.querySelector('.url-error').textContent.includes('cancelled'),'Cancelled installation keeps startup off and shows error');
-  fixture.startupFailure='';startupToggle().click();
+  fixture.startupFailure='';startupToggle().click();await approveStartup();
   await pause(40);ensure(startupToggle().checked,'Successful installation turns startup on');
   fixture.cleanupPending=true;
-  startupToggle().click();await pause(40);ensure(!startupToggle().checked,'Startup can be removed even if runtime cleanup is pending');
+  startupToggle().click();await approveStartup();await pause(40);ensure(!startupToggle().checked,'Startup can be removed even if runtime cleanup is pending');
   ensure(document.querySelector('.url-error').textContent.includes('locked'),'Locked runtime cleanup is explained without claiming startup is still installed');
   fixture.cleanupPending=false;
-  fixture.startupFailure='Administrator approval cancelled';startupToggle().click();await pause(40);
+  fixture.startupFailure='Administrator approval cancelled';startupToggle().click();await approveStartup();await pause(40);
   ensure(getComputedStyle(document.querySelector('.tcard-url')).display!=='none'&&document.querySelector('.url-error').textContent.includes('cancelled'),'Stopped cards show startup installation errors');
   fixture.startupFailure='';
   fixture.emitStatus({id,status:'online',url:'https://shared.public.example.test'});
@@ -335,6 +358,15 @@ async function browserChecks() {
   passed.push('bridge add failure recovers');
 
   el('settings-btn').click();
+  const savedUrl=el('settings-url').value;
+  const priorTests=fixture.profileTests;
+  el('settings-url').value='wss://replacement.example.test/ws';
+  el('save-settings-btn').click();
+  await pause();
+  ensure(el('panel-settings').contains(Swal.getInput()),'Confirmation is inside the open settings dialog');
+  Swal.clickCancel();await pause();
+  ensure(fixture.profileTests===priorTests && fixture.saves===1,'Cancelling never sends the key to the new server');
+  el('settings-url').value=savedUrl;
   fixture.serverFailure = true;
   el('save-settings-btn').click();
   await pause(60);

@@ -1,6 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const net = require('node:net');
 const { parseTcpAllowedPorts, publicTcpPorts } = require('./tcp-ports');
 
 const ID_PATTERN = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
@@ -9,6 +10,18 @@ const MAX_KEYS = 10000;
 
 function inputError(message) {
   return Object.assign(new Error(message), { code: 'EACCESSKEYINPUT' });
+}
+
+function portError(reason, message, port) {
+  return Object.assign(inputError(message), { customPortError: reason, port });
+}
+
+function checkLocalPort(port, host) {
+  return new Promise((resolve, reject) => {
+    const listener = net.createServer((socket) => socket.destroy());
+    listener.once('error', () => reject(portError('busy', `The server cannot bind TCP port ${port}.`, port)));
+    listener.listen({ port, host, exclusive: true }, () => listener.close(resolve));
+  });
 }
 
 function validateName(name) {
@@ -30,12 +43,16 @@ function isTimestamp(value) {
 function publicKey(key) {
   return { id: key.id, name: key.name, createdAt: key.createdAt, rotatedAt: key.rotatedAt, revokedAt: key.revokedAt,
     ...(key.tcpPorts ? { tcpPorts: [...key.tcpPorts] } : {}),
+    ...(key.tcpPortMode ? { tcpPortMode: key.tcpPortMode } : {}),
     ...(key.type === 'device' ? { type: 'device', visitorAuth: key.visitorAuth !== false } : {}) };
 }
 
 function indexTcpPorts(keys) {
   const owners = new Map();
   for (const key of keys) {
+    if (key.tcpPortMode !== undefined && (key.tcpPortMode !== 'custom' || !key.tcpPorts?.length)) {
+      throw new Error('Client access key registry is invalid. Restore a valid registry before starting.');
+    }
     if (key.tcpPorts === undefined) continue;
     if (!Array.isArray(key.tcpPorts) || key.type === 'device') {
       throw new Error('Client access key registry is invalid. Restore a valid registry before starting.');
@@ -64,7 +81,7 @@ function readRegistry(filePath, fileSystem) {
   let data;
   try { data = JSON.parse(raw); }
   catch { throw new Error('Client access key registry is invalid. Restore a valid registry before starting.'); }
-  const allowedFields = ['id', 'name', 'tokenHash', 'createdAt', 'rotatedAt', 'revokedAt', 'type', 'visitorTokenHash', 'visitorAuth', 'tcpPorts'];
+  const allowedFields = ['id', 'name', 'tokenHash', 'createdAt', 'rotatedAt', 'revokedAt', 'type', 'visitorTokenHash', 'visitorAuth', 'tcpPorts', 'tcpPortMode'];
   const ids = new Set();
   if (!data || typeof data !== 'object' || Array.isArray(data) || data.version !== 1
     || Object.keys(data).some((field) => !['version', 'keys'].includes(field))
@@ -90,11 +107,12 @@ function readRegistry(filePath, fileSystem) {
 
 // One store owns the registry in one server process. Only successful atomic writes
 // replace the authenticated in-memory state; callers never receive stored hashes.
-function createAccessKeyStore({ filePath, dataDir, fileSystem = fs, tcpAllowedPorts, getTcpBindings = () => [] } = {}) {
+function createAccessKeyStore({ filePath, dataDir, fileSystem = fs, tcpAllowedPorts, tcpBindHost, getTcpBindings = () => [] } = {}) {
   const registryPath = path.resolve(filePath || path.join(dataDir || process.env.DATA_DIR || path.join(__dirname, '..', 'data'), 'client-keys.json'));
   let keys = readRegistry(registryPath, fileSystem);
   let tcpPortOwners = indexTcpPorts(keys);
   const allowedRanges = parseTcpAllowedPorts(tcpAllowedPorts);
+  const allowedPortList = allowedRanges.map(([lo, hi]) => lo === hi ? String(lo) : lo + '–' + hi).join(', ');
   let mutationQueue = Promise.resolve();
 
   function persist(nextKeys) {
@@ -141,6 +159,7 @@ function createAccessKeyStore({ filePath, dataDir, fileSystem = fs, tcpAllowedPo
     if (count !== null && (!Number.isInteger(count) || count < 0 || count > 64512)) {
       throw inputError('Enter a TCP port count from 0 to 64512, or choose Dynamic.');
     }
+    delete key.tcpPortMode;
     const current = key.tcpPorts || [];
     if (count === key.tcpPorts?.length || (count === null && key.tcpPorts === undefined)) return;
     const bindings = [...getTcpBindings()];
@@ -171,17 +190,54 @@ function createAccessKeyStore({ filePath, dataDir, fileSystem = fs, tcpAllowedPo
     key.tcpPorts = ports;
   }
 
-  function issue(name, { type = 'desktop', visitorAuth = true, tcpPortCount = null } = {}) {
-    return mutate(() => {
+  function checkBindings(keyId, selected) {
+    const active = new Set();
+    for (const { keyId: owner, port } of getTcpBindings()) {
+      if (owner === keyId) {
+        if (!selected.has(port)) throw portError('active', `TCP port ${port} is active on this key.`, port);
+        active.add(port);
+      } else if (selected.has(port)) {
+        throw portError('busy', `TCP port ${port} is already in use.`, port);
+      }
+    }
+    return active;
+  }
+
+  async function assignCustomPorts(key, ports, count) {
+    if (count !== undefined || !Array.isArray(ports) || !ports.length || ports.length > 64512) {
+      throw portError('invalid', 'Specify a nonempty list of TCP port numbers without a port count.');
+    }
+    const selected = new Set();
+    for (const port of ports) {
+      if (!Number.isInteger(port) || port < 1024 || port > 65535) throw portError('invalid', 'Use whole TCP port numbers from 1024 to 65535.');
+      if (selected.has(port)) throw portError('duplicate', `TCP port ${port} appears twice.`, port);
+      if (!allowedRanges.some(([lo, hi]) => lo <= port && port <= hi)) throw portError('outside', `TCP port ${port} is outside TCP_ALLOWED_PORTS.`, port);
+      const owner = tcpPortOwners.get(port);
+      if (owner && owner !== key.id) throw portError('owned', `TCP port ${port} is reserved by another key.`, port);
+      selected.add(port);
+    }
+    const active = checkBindings(key.id, selected);
+    for (const port of selected) {
+      if (!active.has(port)) await checkLocalPort(port, tcpBindHost);
+    }
+    // Tunnel binds are independent of the registry mutation queue.
+    checkBindings(key.id, selected);
+    key.tcpPorts = [...selected];
+    key.tcpPortMode = 'custom';
+  }
+
+  function issue(name, { type = 'desktop', visitorAuth = true, tcpPortCount, tcpPorts } = {}) {
+    return mutate(async () => {
       if (!['desktop', 'device'].includes(type)) throw inputError('Invalid client key type.');
-      if (type === 'device' && tcpPortCount !== null) throw inputError('TCP port policies are only available for Desktop / CLI keys.');
+      if (type === 'device' && (tcpPortCount != null || tcpPorts !== undefined)) throw inputError('TCP port policies are only available for Desktop / CLI keys.');
       if (typeof visitorAuth !== 'boolean' || type !== 'device' && !visitorAuth) throw inputError('Invalid device visitor authentication setting.');
       const checkedName = validateName(name);
       if (keys.length >= MAX_KEYS) throw inputError('The client key registry is full.');
       const id = crypto.randomUUID();
       const token = `ptk_${id}_${crypto.randomBytes(32).toString('base64url')}`;
       const key = { id, name: checkedName, tokenHash: hashToken(token), createdAt: new Date().toISOString(), rotatedAt: null, revokedAt: null };
-      assignTcpPorts(key, tcpPortCount);
+      if (tcpPorts !== undefined) await assignCustomPorts(key, tcpPorts, tcpPortCount);
+      else assignTcpPorts(key, tcpPortCount ?? null);
       const visitorToken = type === 'device' ? `ptv_${crypto.randomBytes(32).toString('base64url')}` : null;
       if (visitorToken) Object.assign(key, { type: 'device', visitorTokenHash: hashToken(visitorToken) });
       if (type === 'device' && !visitorAuth) key.visitorAuth = false;
@@ -214,6 +270,7 @@ function createAccessKeyStore({ filePath, dataDir, fileSystem = fs, tcpAllowedPo
       }
       const next = { ...key };
       delete next.tcpPorts;
+      delete next.tcpPortMode;
       persist(keys.map((item) => item.id === id ? next : item));
       return publicKey(next);
     });
@@ -266,15 +323,16 @@ function createAccessKeyStore({ filePath, dataDir, fileSystem = fs, tcpAllowedPo
       return publicKey(next);
     });
   }
-  function setTcpPortCount(id, count) {
-    return mutate(() => {
+  function setTcpPortPolicy(id, { tcpPortCount, tcpPorts }) {
+    return mutate(async () => {
       validateId(id);
       const key = keys.find((item) => item.id === id);
       if (!key) return null;
       if (key.type === 'device' || key.revokedAt) throw inputError('TCP port policies are only available for active Desktop / CLI keys.');
       const next = { ...key };
-      assignTcpPorts(next, count);
-      if (next.tcpPorts !== key.tcpPorts) persist(keys.map((item) => item.id === id ? next : item));
+      if (tcpPorts !== undefined) await assignCustomPorts(next, tcpPorts, tcpPortCount);
+      else assignTcpPorts(next, tcpPortCount);
+      if (next.tcpPorts !== key.tcpPorts || next.tcpPortMode !== key.tcpPortMode) persist(keys.map((item) => item.id === id ? next : item));
       return publicKey(next);
     });
   }
@@ -285,7 +343,8 @@ function createAccessKeyStore({ filePath, dataDir, fileSystem = fs, tcpAllowedPo
   }
 
   return { list: () => keys.map(publicKey), issue, revoke, releaseRevokedTcpPorts, rotate, authenticate, authenticateVisitor, authorizeVisitor,
-    setVisitorAuth, setTcpPortCount, getTcpPorts, getFreeTcpPortCount, getTcpPortOwner: (port) => tcpPortOwners.get(port) };
+    setVisitorAuth, setTcpPortPolicy, setTcpPortCount: (id, tcpPortCount) => setTcpPortPolicy(id, { tcpPortCount }),
+    allowedPortList, getTcpPorts, getFreeTcpPortCount, getTcpPortOwner: (port) => tcpPortOwners.get(port) };
 }
 
 module.exports = { createAccessKeyStore };

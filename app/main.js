@@ -236,6 +236,7 @@ function isLocalServiceReady(port) {
 let mainWindow = null;
 let tray = null;
 let isQuitting = false;
+let confirmingQuit = false;
 const RENDERER_PATH = path.join(__dirname, 'renderer', 'index.html');
 
 function handleTrusted(channel, handler) {
@@ -330,7 +331,21 @@ app.whenReady().then(() => {
 
 app.on('window-all-closed', () => {});
 
-app.on('before-quit', () => {
+app.on('before-quit', (event) => {
+  if (!isQuitting && (tunnelInstances.size || pendingStarts.size || bootActions.size)) {
+    event.preventDefault();
+    mainWindow.show();
+    mainWindow.focus();
+    if (confirmingQuit || mainWindow.webContents.mainFrame.url !== pathToFileURL(RENDERER_PATH).href) return;
+    confirmingQuit = true;
+    mainWindow.webContents.executeJavaScript("window.confirmAction('quit', 'PrivateTunnel', document.documentElement.lang)")
+      .then((confirmed) => {
+        if (confirmed === true) { isQuitting = true; app.quit(); }
+      })
+      .catch(() => { /* A reloading renderer cannot confirm quitting. */ })
+      .finally(() => { confirmingQuit = false; });
+    return;
+  }
   isQuitting = true;
   clearTimeout(startupPoll);
   for (const [, client] of tunnelInstances) {

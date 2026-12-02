@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const net = require('node:net');
 const { createAccessKeyStore } = require('../server/access-keys');
 
 function location(t) {
@@ -71,6 +72,52 @@ test('port counts allocate, resize and persist access-key reservations without t
   assert.equal(store.getTcpPortOwner(30007), undefined);
   assert.deepEqual((await store.setTcpPortCount(bob.key.id, 0)).tcpPorts, []);
   assert.equal(store.getTcpPortOwner(30004), undefined);
+});
+
+test('explicit TCP lists stay atomic, exclusive and editable across restart and revocation', async (t) => {
+  const { filePath } = location(t);
+  const sockets = Array.from({ length: 4 }, () => net.createServer());
+  t.after(() => sockets.forEach((socket) => { if (socket.listening) socket.close(); }));
+  const ports = await Promise.all(sockets.map((socket) => new Promise((resolve, reject) => {
+    socket.once('error', reject);
+    socket.listen(0, '127.0.0.1', () => resolve(socket.address().port));
+  })));
+  const [a, b, c, busy] = ports;
+  const requested = [c, a, b];
+  let bindings = [];
+  const options = { filePath, tcpAllowedPorts: ports.join(','), tcpBindHost: '127.0.0.1', getTcpBindings: () => bindings };
+  let store = createAccessKeyStore(options);
+  await Promise.all(sockets.slice(0, 3).map((socket) => new Promise((resolve) => socket.close(resolve))));
+  await assert.rejects(store.issue('Busy', { tcpPorts: [a, busy] }), { customPortError: 'busy', port: busy });
+  assert.equal(store.getTcpPortOwner(a), undefined);
+  for (const tcpPorts of [[], null, ['40001'], [0], [65536], [a, a], [1024]]) {
+    await assert.rejects(store.issue('Invalid', { tcpPorts }), { code: 'EACCESSKEYINPUT' });
+  }
+  await assert.rejects(store.issue('Mixed', { tcpPorts: [a], tcpPortCount: null }), { customPortError: 'invalid' });
+  await assert.rejects(store.issue('Device', { type: 'device', tcpPorts: [a] }), { code: 'EACCESSKEYINPUT' });
+  const [first, second] = await Promise.allSettled([
+    store.issue('Owner', { tcpPorts: requested }), store.issue('Competitor', { tcpPorts: [a] }),
+  ]);
+  assert.equal(first.status, 'fulfilled');
+  assert.equal(second.reason.customPortError, 'owned');
+  const id = first.value.key.id;
+  store = createAccessKeyStore(options);
+  assert.deepEqual(store.getTcpPorts(id), requested);
+  assert.equal(store.list()[0].tcpPortMode, 'custom');
+  bindings = [{ port: a, keyId: id }];
+  await assert.rejects(store.setTcpPortPolicy(id, { tcpPorts: [c] }), { customPortError: 'active', port: a });
+  await assert.rejects(store.setTcpPortPolicy(id, { tcpPorts: [a, busy] }), { customPortError: 'busy', port: busy });
+  assert.deepEqual(store.getTcpPorts(id), requested);
+  assert.deepEqual((await store.setTcpPortPolicy(id, { tcpPorts: [a, c] })).tcpPorts, [a, c]);
+  assert.equal(store.getTcpPortOwner(b), undefined);
+  assert.equal((await store.setTcpPortCount(id, 2)).tcpPortMode, undefined);
+  assert.equal(createAccessKeyStore(options).list()[0].tcpPortMode, undefined);
+  await store.setTcpPortPolicy(id, { tcpPorts: [a, c] });
+  bindings = [];
+  await store.revoke(id);
+  assert.equal(createAccessKeyStore(options).getTcpPortOwner(c), id);
+  await store.releaseRevokedTcpPorts(id);
+  assert.equal(createAccessKeyStore(options).getTcpPortOwner(c), undefined);
 });
 
 test('revoked keys retain TCP reservations across restart until an administrator releases them', async (t) => {

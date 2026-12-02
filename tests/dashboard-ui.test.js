@@ -24,7 +24,8 @@ async function browserRun() {
     if (!win.webContents.debugger.isAttached()) win.webContents.debugger.attach('1.3');
     await win.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled',{enabled:true});
     const params={key:name,code:name===' '?'Space':name,windowsVirtualKeyCode:code,nativeVirtualKeyCode:code};
-    await win.webContents.debugger.sendCommand('Input.dispatchKeyEvent',{type:'keyDown',text:name==='Enter'?'\r':name,unmodifiedText:name==='Enter'?'\r':name,...params});
+    const text=name==='Enter'?'\r':name.length===1?name:'';
+    await win.webContents.debugger.sendCommand('Input.dispatchKeyEvent',{type:'keyDown',text,unmodifiedText:text,...params});
     await win.webContents.debugger.sendCommand('Input.dispatchKeyEvent',{type:'keyUp',...params});
   };
   const pause = (ms = 100) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -34,6 +35,18 @@ async function browserRun() {
       await pause(30);
     }
     assert.fail('The dashboard did not reach the expected state');
+  };
+  const approve = async (name) => {
+    await until(() => Swal.isVisible());
+    assert.equal(await evaluate(() => Swal.getConfirmButton().disabled),true);
+    await win.webContents.executeJavaScript(`(()=>{
+      const input=Swal.getInput();
+      input.value=${JSON.stringify(name)};
+      input.dispatchEvent(new Event('input'));
+      if(Swal.getConfirmButton().disabled)throw new Error('Exact name must enable confirmation');
+      Swal.getConfirmButton().click();
+    })()`);
+    await until(() => !Swal.isVisible());
   };
   const capture = async (name) => {
     if (!process.env.PT_ADMIN_CAPTURE_DIR) return;
@@ -124,9 +137,24 @@ async function browserRun() {
 
     await evaluate(() => document.querySelector('[data-tab="settings"]').click());
     await until(() => !document.getElementById('clientKeysRefresh').disabled);
+    assert.equal(await evaluate(() => document.getElementById('clientTcpIssueMode').value),'dynamic');
     await evaluate(() => {
       document.querySelector('[data-lang="en"]').click();
       document.getElementById('clientKeyName').value='<img src=x onerror="window.keyNameExecuted=true">';
+      const mode=document.getElementById('clientTcpIssueMode');
+      mode.value='custom';mode.dispatchEvent(new Event('change'));
+      const list=document.getElementById('clientTcpIssueList');
+      list.value='30001, 30003 30005';list.dispatchEvent(new Event('input'));
+    });
+    assert.match(await evaluate(() => document.getElementById('clientTcpIssueSelected').textContent),/3 ports/);
+    assert.match(await evaluate(() => document.getElementById('clientTcpIssueModeHint').textContent),/30000–30009/);
+    await evaluate(() => {
+      document.getElementById('clientTcpIssueList').value='30001 30001';
+      document.getElementById('clientKeyForm').requestSubmit();
+    });
+    await until(() => document.activeElement.id==='clientTcpIssueList'&&document.activeElement.getAttribute('aria-invalid')==='true');
+    assert.match(await evaluate(() => document.getElementById('clientTcpIssueError').textContent),/30001 appears twice/);
+    await evaluate(() => {
       const mode=document.getElementById('clientTcpIssueMode');mode.value='reserved';mode.dispatchEvent(new Event('change'));
       document.getElementById('clientTcpIssueCount').value='30002';
       document.getElementById('clientKeyForm').requestSubmit();
@@ -162,6 +190,7 @@ async function browserRun() {
     assert.equal(await evaluate(() => document.getElementById('clientKeySecret').type),'text');
     assert.equal(await evaluate(() => window.copiedClientKey),issuedKey.token);
     await evaluate(() => {window.copiedClientKey='';document.getElementById('clientKeyDismiss').click();});
+    await approve(issuedKey.name);
     assert.equal(await evaluate(() => document.getElementById('clientKeySecret').value),'');
     assert.equal(await evaluate(() => document.getElementById('clientKeySecretPanel').hidden),true);
     await evaluate(() => {
@@ -192,6 +221,7 @@ async function browserRun() {
     });
     assert.equal(await evaluate(() => document.getElementById('clientTcpEditError').textContent),'');
     await evaluate(() => document.getElementById('clientTcpEditForm').requestSubmit());
+    await approve(issuedKey.name);
     await until(() => document.getElementById('clientTcpEditForm').hidden);
     assert.equal(await evaluate(() => document.querySelector('[data-tcp-policy]').textContent),'TCP: 4 reserved (30000–30003)');
     await evaluate(() => {
@@ -199,6 +229,7 @@ async function browserRun() {
       const mode=document.getElementById('clientTcpEditMode');mode.value='dynamic';mode.dispatchEvent(new Event('change'));
       document.getElementById('clientTcpEditForm').requestSubmit();
     });
+    await approve(issuedKey.name);
     await until(() => document.getElementById('clientTcpEditForm').hidden);
     assert.equal(await evaluate(() => document.querySelector('[data-tcp-policy]').textContent),'TCP: Dynamic');
     await evaluate(() => {
@@ -207,31 +238,49 @@ async function browserRun() {
       document.getElementById('clientTcpEditCount').value='2';
       document.getElementById('clientTcpEditForm').requestSubmit();
     });
+    await approve(issuedKey.name);
     await until(() => document.getElementById('clientTcpEditForm').hidden);
+    await evaluate(() => {
+      const fetch=window.fetch.bind(window);
+      window.sentMutations=[];
+      window.fetch=(url,options)=>{if(options?.method==='POST')window.sentMutations.push(String(url));return fetch(url,options);};
+      document.querySelector('#clientKeysList [data-key-action="rotate"]').click();
+    });
+    await until(() => Swal.isVisible());
+    assert.match(await evaluate(() => Swal.getHtmlContainer().textContent),/disconnect/);
+    assert.equal(await evaluate(() => document.querySelector('.swal2-input-label').textContent.includes(document.querySelector('#clientKeysList strong').textContent)),true);
+    assert.equal(await evaluate(() => !!document.querySelector('.swal2-popup img[src=x]')||!!window.keyNameExecuted),false);
+    await evaluate(() => {const input=Swal.getInput();input.value='wrong key';input.dispatchEvent(new Event('input'));input.focus();});
+    assert.equal(await evaluate(() => Swal.getConfirmButton().disabled),true);
+    await key('Enter',13);
+    assert.equal(await evaluate(() => Swal.isVisible()),true);
+    await key('Escape',27);
+    await until(() => !Swal.isVisible());
+    assert.equal(await evaluate(() => window.sentMutations.length),0);
     await evaluate(() => document.querySelector('#clientKeysList [data-key-action="rotate"]').click());
+    await approve(issuedKey.name);
     await until(() => !document.getElementById('clientKeySecretPanel').hidden && !document.getElementById('clientKeyIssue').disabled);
+    assert.equal(await evaluate(() => window.sentMutations.filter((url)=>url.endsWith('/rotate')).length),1);
     assert.notEqual(await evaluate(() => document.getElementById('clientKeySecret').value),issuedKey.token);
     assert.equal(await evaluate(() => document.querySelector('[data-client-key-id]').dataset.clientKeyId),issuedKey.id);
     await evaluate(() => document.querySelector('[data-tab="logs"]').click());
+    await approve(issuedKey.name);
     assert.equal(await evaluate(() => document.getElementById('clientKeySecret').value),'');
     await evaluate(() => document.querySelector('[data-tab="settings"]').click());
     await until(() => !document.getElementById('clientKeysRefresh').disabled);
     await evaluate(() => document.querySelector('#clientKeysList [data-key-action="revoke"]').click());
+    await approve(issuedKey.name);
     await until(() => !document.getElementById('clientKeyIssue').disabled && Boolean(document.querySelector('[data-key-action="release-tcp-ports"]')));
     assert.match(await evaluate(() => document.querySelector('#clientKeysList small').textContent),/^Revoked/);
     assert.equal(await evaluate(() => document.querySelector('[data-tcp-policy]').textContent),'TCP: 2 reserved (30000–30001)');
     assert.equal(await evaluate(() => document.getElementById('clientKeySecret').value),'');
-    await evaluate(() => {
-      const confirm=window.confirm;
-      const button=document.querySelector('[data-key-action="release-tcp-ports"]');
-      try{
-        window.confirm=()=>false;
-        button.click();
-        if(!document.querySelector('[data-tcp-policy]')||document.getElementById('clientKeyIssue').disabled)throw new Error('Cancellation changed the reservation');
-        window.confirm=()=>true;
-        button.click();
-      }finally{window.confirm=confirm;}
-    });
+    await evaluate(() => document.querySelector('[data-key-action="release-tcp-ports"]').click());
+    await until(() => Swal.isVisible());
+    assert.match(await evaluate(() => Swal.getHtmlContainer().textContent),/30000–30001/);
+    await evaluate(() => Swal.clickCancel());
+    assert.equal(await evaluate(() => window.sentMutations.filter((url)=>url.endsWith('/release-tcp-ports')).length),0);
+    await evaluate(() => document.querySelector('[data-key-action="release-tcp-ports"]').click());
+    await approve(issuedKey.name);
     await until(() => document.getElementById('clientKeyStatus').textContent==='Reserved TCP ports released.');
     assert.equal(await evaluate(() => document.querySelectorAll('#clientKeysList [data-key-action],[data-tcp-policy]').length),0);
 
@@ -244,7 +293,9 @@ async function browserRun() {
       document.getElementById('clientKeyForm').requestSubmit();
     });
     await until(() => typeof window.releaseClientKeyResponse==='function');
-    await evaluate(() => {document.querySelector('[data-tab="logs"]').click();window.releaseClientKeyResponse();delete window.releaseClientKeyResponse;});
+    await evaluate(() => document.querySelector('[data-tab="logs"]').click());
+    await approve('Delayed response owner');
+    await evaluate(() => {window.releaseClientKeyResponse();delete window.releaseClientKeyResponse;});
     await until(() => !document.getElementById('clientKeyIssue').disabled);
     assert.equal(await evaluate(() => document.getElementById('clientKeySecret').value),'');
     assert.equal(await evaluate(() => document.getElementById('clientKeySecretPanel').hidden),true);
@@ -261,21 +312,36 @@ async function browserRun() {
       document.getElementById('clientKeyName').value='ESP with its own login';
       document.getElementById('clientKeyForm').requestSubmit();
     });
+    await approve('ESP with its own login');
     await until(() => !document.getElementById('clientKeyIssue').disabled && !!document.querySelector('[data-visitor-auth-id]'));
     assert.equal(await evaluate(() => document.querySelector('[data-visitor-auth-id]').checked),false);
     assert.equal(await evaluate(() => document.querySelector('[data-visitor-auth-id]').labels[0].textContent.trim()),'ให้ผู้ชมกรอกรหัสผ่านก่อนเข้าเว็บ');
     await evaluate(() => document.querySelector('[data-visitor-auth-id]').closest('.field').scrollIntoView({block:'center'}));
     await capture('admin-device-access-th.png');
     await evaluate(() => document.querySelector('[data-visitor-auth-id]').click());
+    await approve('ESP with its own login');
     await until(() => !document.getElementById('clientKeyIssue').disabled && document.querySelector('[data-visitor-auth-id]').checked);
     await evaluate(() => document.getElementById('clientKeysRefresh').click());
     await until(() => !document.getElementById('clientKeysRefresh').disabled);
     assert.equal(await evaluate(() => document.querySelector('[data-visitor-auth-id]').checked),true);
+    await evaluate(() => document.querySelector('[data-visitor-auth-id]').click());
+    await until(() => Swal.isVisible());
+    await evaluate(() => Swal.clickCancel());
+    assert.equal(await evaluate(() => document.querySelector('[data-visitor-auth-id]').checked),true);
     await evaluate(() => document.querySelector('[data-lang="en"]').click());
     assert.equal(await evaluate(() => document.querySelector('[data-visitor-auth-id]').labels[0].textContent.trim()),'Require visitor password');
-    assert.equal(await evaluate(() => document.getElementById('clientKeySecret').value),'');
+    assert.equal(await evaluate(() => !document.getElementById('clientKeySecretPanel').hidden),true);
+    await evaluate(() => document.getElementById('clientKeyDismiss').click());
+    await approve('ESP with its own login');
     await evaluate(() => document.querySelector('[data-visitor-auth-id]').closest('.field').scrollIntoView({block:'center'}));
     await capture('admin-device-access-en.png');
+    await evaluate(() => {
+      document.getElementById('admin-password').value='test-only-password-change';
+      document.getElementById('passwordForm').requestSubmit();
+    });
+    await until(() => Swal.isVisible());
+    await evaluate(() => Swal.clickCancel());
+    assert.equal(await evaluate(() => window.sentMutations.filter((url)=>url.endsWith('/password')).length),0);
 
     const unsaved = await evaluate(() => {
       document.querySelector('[data-onboard="settings"]').click();
@@ -306,6 +372,12 @@ async function browserRun() {
     assert.equal(unsaved.count,2);
     assert.equal(unsaved.last,'draft-apps.example.test');
     assert.equal(unsaved.root,true);
+    await evaluate(() => document.getElementById('settingsForm').requestSubmit());
+    await until(() => Swal.isVisible());
+    assert.match(await evaluate(() => Swal.getHtmlContainer().textContent),/draft\.example\.test/);
+    assert.doesNotMatch(await evaluate(() => Swal.getPopup().textContent),/unsaved-test-key/);
+    await evaluate(() => Swal.clickCancel());
+    assert.equal(await evaluate(() => window.sentMutations.filter((url)=>url.endsWith('/settings')).length),0);
     if (unsaved.remove.some((value)=>value !== 'Remove')) failures.push('Draft publish-domain rows keep their old language after switching to English: ' + JSON.stringify(unsaved.remove));
     await capture('admin-settings-preview.png');
 

@@ -35,6 +35,7 @@
     "better-sqlite3": "^12.9.0",
     "dotenv": "^17.3.1",
     "mysql2": "^3.24.6",
+    "sweetalert2": "11.26.26",
     "ws": "^8.22.0"
   },
   "devDependencies": {
@@ -68,6 +69,7 @@
       "client/startup.js",
       "ptunnel.js",
       "shared/protocol.js",
+      "shared/confirm-action.js",
       "shared/tunnel-v4.js",
       "node_modules/**/*",
       "package.json"
