@@ -126,6 +126,17 @@ function createAccessKeyStore({ filePath, dataDir, fileSystem = fs, tcpAllowedPo
     return result;
   }
 
+  function unavailableTcpPorts(bindings) {
+    return new Set([...tcpPortOwners.keys(), ...bindings.map((binding) => binding.port)]);
+  }
+
+  function getFreeTcpPortCount() {
+    const blocked = unavailableTcpPorts([...getTcpBindings()]);
+    let count = 0;
+    for (const port of publicTcpPorts(allowedRanges)) if (!blocked.has(port)) count++;
+    return count;
+  }
+
   function assignTcpPorts(key, count) {
     if (count !== null && (!Number.isInteger(count) || count < 0 || count > 64512)) {
       throw inputError('Enter a TCP port count from 0 to 64512, or choose Dynamic.');
@@ -145,12 +156,17 @@ function createAccessKeyStore({ filePath, dataDir, fileSystem = fs, tcpAllowedPo
         if (!inUse.has(ports[index])) ports.splice(index, 1);
       }
     } else if (ports.length < count) {
-      const blocked = new Set([...tcpPortOwners.keys(), ...bindings.map((binding) => binding.port)]);
+      const blocked = unavailableTcpPorts(bindings);
       for (const port of publicTcpPorts(allowedRanges)) {
         if (!blocked.has(port)) ports.push(port);
         if (ports.length === count) break;
       }
-      if (ports.length !== count) throw inputError('There are not enough free TCP ports to reserve that count.');
+      if (ports.length !== count) {
+        throw Object.assign(inputError('There are not enough free TCP ports to reserve that count.'), {
+          maxTcpPortCount: ports.length, freeTcpPortCount: ports.length - current.length,
+          requestedPortReserved: current.includes(count) && allowedRanges.some(([first,last]) => first <= count && count <= last),
+        });
+      }
     }
     key.tcpPorts = ports;
   }
@@ -269,7 +285,7 @@ function createAccessKeyStore({ filePath, dataDir, fileSystem = fs, tcpAllowedPo
   }
 
   return { list: () => keys.map(publicKey), issue, revoke, releaseRevokedTcpPorts, rotate, authenticate, authenticateVisitor, authorizeVisitor,
-    setVisitorAuth, setTcpPortCount, getTcpPorts, getTcpPortOwner: (port) => tcpPortOwners.get(port) };
+    setVisitorAuth, setTcpPortCount, getTcpPorts, getFreeTcpPortCount, getTcpPortOwner: (port) => tcpPortOwners.get(port) };
 }
 
 module.exports = { createAccessKeyStore };

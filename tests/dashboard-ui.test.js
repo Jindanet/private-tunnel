@@ -128,7 +128,14 @@ async function browserRun() {
       document.querySelector('[data-lang="en"]').click();
       document.getElementById('clientKeyName').value='<img src=x onerror="window.keyNameExecuted=true">';
       const mode=document.getElementById('clientTcpIssueMode');mode.value='reserved';mode.dispatchEvent(new Event('change'));
+      document.getElementById('clientTcpIssueCount').value='30002';
+      document.getElementById('clientKeyForm').requestSubmit();
+    });
+    await until(() => document.getElementById('clientTcpIssueCount').getAttribute('aria-invalid')==='true');
+    assert.match(await evaluate(() => document.getElementById('clientTcpIssueError').textContent),/requested 30,002 ports.*reserve up to 10/);
+    await evaluate(() => {
       document.getElementById('clientTcpIssueCount').value='6';
+      document.getElementById('clientTcpIssueCount').dispatchEvent(new Event('input'));
       document.getElementById('clientKeyForm').requestSubmit();
     });
     await until(() => !document.getElementById('clientKeySecretPanel').hidden && !document.getElementById('clientKeyIssue').disabled);
@@ -159,9 +166,31 @@ async function browserRun() {
     assert.equal(await evaluate(() => document.getElementById('clientKeySecretPanel').hidden),true);
     await evaluate(() => {
       document.querySelector('button[id^="clientTcpEdit-"]').click();
-      document.getElementById('clientTcpEditCount').value='4';
+      document.getElementById('clientTcpEditCount').value='30002';
+      document.getElementById('clientTcpEditForm').requestSubmit();
     });
+    await until(() => document.activeElement.id==='clientTcpEditCount' && document.activeElement.getAttribute('aria-invalid')==='true');
+    assert.equal(await evaluate(() => document.getElementById('clientKeyForm').hidden),true);
+    assert.match(await evaluate(() => document.getElementById('clientTcpEditModeHint').textContent),/4 ports/);
+    assert.match(await evaluate(() => document.getElementById('clientTcpEditCurrent').textContent),/30000–30005/);
+    assert.match(await evaluate(() => document.getElementById('clientTcpEditCountField').textContent),/use port 30002.*already reserves it/);
+    await evaluate(() => document.querySelector('[data-lang="th"]').click());
+    assert.match(await evaluate(() => document.getElementById('clientTcpEditError').textContent),/30,002.*สูงสุด 10/);
+    await evaluate(() => document.getElementById('clientTcpEditForm').scrollIntoView({block:'center'}));
     await capture('admin-tcp-ports-preview.png');
+    win.setContentSize(380,820);
+    await until(() => innerWidth<=380);
+    const mobileEditor=await evaluate(()=>{
+      const rect=document.getElementById('clientTcpEditError').getBoundingClientRect();
+      return {visible:rect.width>0,fits:rect.left>=0&&rect.right<=innerWidth,createHidden:document.getElementById('clientKeyForm').hidden};
+    });
+    assert.deepEqual(mobileEditor,{visible:true,fits:true,createHidden:true});
+    win.setContentSize(1280,960);
+    await evaluate(() => {
+      document.querySelector('[data-lang="en"]').click();
+      const count=document.getElementById('clientTcpEditCount');count.value='4';count.dispatchEvent(new Event('input'));
+    });
+    assert.equal(await evaluate(() => document.getElementById('clientTcpEditError').textContent),'');
     await evaluate(() => document.getElementById('clientTcpEditForm').requestSubmit());
     await until(() => document.getElementById('clientTcpEditForm').hidden);
     assert.equal(await evaluate(() => document.querySelector('[data-tcp-policy]').textContent),'TCP: 4 reserved (30000–30003)');
@@ -342,7 +371,7 @@ if (process.argv.includes('--dashboard-ui-browser')) {
     const tcpTunnel = {...tunnel, tunnelType:'tcp', label:'ssh', publicHost:'apps.example.test', publishDomain:'apps.example.test',
       publicUrl:'apps.example.test:30001', tcpPort:30001, localPort:22};
     const tunnels = [tunnel, tcpTunnel, {...tcpTunnel, label:'ssh-alt', publicUrl:'', tcpPort:30002, localPort:8022}];
-    const server = createDashboard({getLiveTunnels:()=>tunnels},config,{accessKeyStore:createAccessKeyStore({dataDir:testDir}),ports:{wsPort:8080,dashboardPort:8081,proxyPort:8082}});
+    const server = createDashboard({getLiveTunnels:()=>tunnels},config,{accessKeyStore:createAccessKeyStore({dataDir:testDir,tcpAllowedPorts:'30000-30009'}),ports:{wsPort:8080,dashboardPort:8081,proxyPort:8082}});
     await new Promise((resolve)=>server.listen(0,'127.0.0.1',resolve));
     let observedLoginOrigin='';
     server.on('request',(req)=>{if(req.method==='POST'&&req.url.endsWith('/login'))observedLoginOrigin=req.headers.origin;});

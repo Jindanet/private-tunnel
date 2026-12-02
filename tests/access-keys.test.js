@@ -53,7 +53,9 @@ test('port counts allocate, resize and persist access-key reservations without t
   assert.deepEqual(alice.key.tcpPorts, [30000, 30001, 30002, 30003]);
   assert.deepEqual(bob.key.tcpPorts, [30004, 30005]);
   assert.equal(store.getTcpPorts(dynamic.key.id), null);
-  await assert.rejects(store.issue('Too many', { tcpPortCount: 4 }), /not enough free TCP ports/);
+  assert.equal(store.getFreeTcpPortCount(), 3);
+  await assert.rejects(store.issue('Too many', { tcpPortCount: 4 }), { maxTcpPortCount: 3, freeTcpPortCount: 3 });
+  await assert.rejects(store.setTcpPortCount(alice.key.id, 8), { maxTcpPortCount: 7, freeTcpPortCount: 3 });
   assert.equal(store.list().length, 3);
   assert.deepEqual((await store.setTcpPortCount(alice.key.id, 6)).tcpPorts, [30000, 30001, 30002, 30003, 30006, 30007]);
   bindings = [{ port: 30007, keyId: alice.key.id }, { port: 30009, keyId: dynamic.key.id }];
