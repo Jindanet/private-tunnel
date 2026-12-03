@@ -36,7 +36,7 @@
     "dotenv": "^17.3.1",
     "mysql2": "^3.24.6",
     "sweetalert2": "11.26.26",
-    "ws": "^8.22.0"
+    "ws": "^8.23.1"
   },
   "devDependencies": {
     "@yao-pkg/pkg": "^6.23.0",

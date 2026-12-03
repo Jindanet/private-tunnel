@@ -24,7 +24,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-Bundled ws 8.22.0 (MIT):
+Bundled ws 8.23.1 (MIT):
 Copyright (c) 2011 Einar Otto Stangvik <einaros@gmail.com>
 Copyright (c) 2013 Arnout Kazemier and contributors
 Copyright (c) 2016 Luigi Pinca and contributors
@@ -743,7 +743,8 @@ var require_package = __commonJS({
         "better-sqlite3": "^12.9.0",
         dotenv: "^17.3.1",
         mysql2: "^3.24.6",
-        ws: "^8.22.0"
+        sweetalert2: "11.26.26",
+        ws: "^8.23.1"
       },
       devDependencies: {
         "@yao-pkg/pkg": "^6.23.0",
@@ -776,6 +777,7 @@ var require_package = __commonJS({
           "client/startup.js",
           "ptunnel.js",
           "shared/protocol.js",
+          "shared/confirm-action.js",
           "shared/tunnel-v4.js",
           "node_modules/**/*",
           "package.json"
@@ -846,7 +848,9 @@ var require_constants = __commonJS({
 var require_buffer_util = __commonJS({
   "node_modules/ws/lib/buffer-util.js"(exports2, module2) {
     "use strict";
-    var { EMPTY_BUFFER } = require_constants(), FastBuffer = Buffer[Symbol.species];
+    var { websocketMask, websocketUnmask } = require("http"), {
+      types: { isAnyArrayBuffer }
+    } = require("util"), { EMPTY_BUFFER } = require_constants(), FastBuffer = Buffer[Symbol.species];
     function concat(list, totalLength) {
       if (list.length === 0) return EMPTY_BUFFER;
       if (list.length === 1) return list[0];
@@ -871,7 +875,7 @@ var require_buffer_util = __commonJS({
     function toBuffer(data) {
       if (toBuffer.readOnly = !0, Buffer.isBuffer(data)) return data;
       let buf;
-      return data instanceof ArrayBuffer ? buf = new FastBuffer(data) : ArrayBuffer.isView(data) ? buf = new FastBuffer(data.buffer, data.byteOffset, data.byteLength) : (buf = Buffer.from(data), toBuffer.readOnly = !1), buf;
+      return isAnyArrayBuffer(data) ? buf = new FastBuffer(data) : ArrayBuffer.isView(data) ? buf = new FastBuffer(data.buffer, data.byteOffset, data.byteLength) : (buf = Buffer.from(data), toBuffer.readOnly = !1), buf;
     }
     module2.exports = {
       concat,
@@ -880,6 +884,11 @@ var require_buffer_util = __commonJS({
       toBuffer,
       unmask: _unmask
     };
+    websocketMask && (module2.exports.mask = function(source, mask, output, offset, length) {
+      length < 24 ? _mask(source, mask, output, offset, length) : websocketMask(source, mask, output, offset, length);
+    }, module2.exports.unmask = function(buffer, mask) {
+      buffer.length < 24 ? _unmask(buffer, mask) : websocketUnmask(buffer, mask);
+    });
   }
 });
 
@@ -928,7 +937,7 @@ var require_limiter = __commonJS({
 var require_permessage_deflate = __commonJS({
   "node_modules/ws/lib/permessage-deflate.js"(exports2, module2) {
     "use strict";
-    var zlib = require("zlib"), bufferUtil = require_buffer_util(), Limiter = require_limiter(), { kStatusCode } = require_constants(), FastBuffer = Buffer[Symbol.species], TRAILER = Buffer.from([0, 0, 255, 255]), kPerMessageDeflate = /* @__PURE__ */ Symbol("permessage-deflate"), kTotalLength = /* @__PURE__ */ Symbol("total-length"), kCallback = /* @__PURE__ */ Symbol("callback"), kBuffers = /* @__PURE__ */ Symbol("buffers"), kError = /* @__PURE__ */ Symbol("error"), zlibLimiter, PerMessageDeflate = class {
+    var zlib = require("zlib"), bufferUtil = require_buffer_util(), Limiter = require_limiter(), { kStatusCode } = require_constants(), FastBuffer = Buffer[Symbol.species], TRAILER = Buffer.from([0, 0, 255, 255]), kPerMessageDeflate = /* @__PURE__ */ Symbol("permessage-deflate"), kTotalLength = /* @__PURE__ */ Symbol("total-length"), kCallback = /* @__PURE__ */ Symbol("callback"), kBuffers = /* @__PURE__ */ Symbol("buffers"), kError = /* @__PURE__ */ Symbol("error"), windowBitsRegex = /^(?:[89]|1[0-5])$/, zlibLimiter, PerMessageDeflate = class {
       /**
        * Creates a PerMessageDeflate instance.
        *
@@ -978,7 +987,7 @@ var require_permessage_deflate = __commonJS({
       /**
        * Accept an extension negotiation offer/response.
        *
-       * @param {Array} configurations The extension negotiation offers/reponse
+       * @param {Array} configurations The extension negotiation offers/response
        * @return {Object} Accepted configuration
        * @public
        */
@@ -1035,7 +1044,7 @@ var require_permessage_deflate = __commonJS({
       /**
        * Normalize parameters.
        *
-       * @param {Array} configurations The extension negotiation offers/reponse
+       * @param {Array} configurations The extension negotiation offers/response
        * @return {Array} The offers/response with normalized parameters
        * @private
        */
@@ -1047,23 +1056,21 @@ var require_permessage_deflate = __commonJS({
               throw new Error(`Parameter "${key}" must have only a single value`);
             if (value = value[0], key === "client_max_window_bits") {
               if (value !== !0) {
-                let num = +value;
-                if (!Number.isInteger(num) || num < 8 || num > 15)
+                if (!windowBitsRegex.test(value))
                   throw new TypeError(
                     `Invalid value for parameter "${key}": ${value}`
                   );
-                value = num;
+                value = +value;
               } else if (!this._isServer)
                 throw new TypeError(
                   `Invalid value for parameter "${key}": ${value}`
                 );
             } else if (key === "server_max_window_bits") {
-              let num = +value;
-              if (!Number.isInteger(num) || num < 8 || num > 15)
+              if (!windowBitsRegex.test(value))
                 throw new TypeError(
                   `Invalid value for parameter "${key}": ${value}`
                 );
-              value = num;
+              value = +value;
             } else if (key === "client_no_context_takeover" || key === "server_no_context_takeover") {
               if (value !== !0)
                 throw new TypeError(
@@ -1496,8 +1503,12 @@ var require_receiver = __commonJS({
           this._loop = !1;
           return;
         }
-        let buf = this.consume(2);
-        if ((buf[0] & 48) !== 0) {
+        let buf = this._buffers[0];
+        if (buf.length > 2 ? (this._bufferedBytes -= 2, this._buffers[0] = new FastBuffer(
+          buf.buffer,
+          buf.byteOffset + 2,
+          buf.length - 2
+        )) : buf = this.consume(2), (buf[0] & 48) !== 0) {
           let error = this.createError(
             RangeError,
             "RSV2 and RSV3 must be clear",
@@ -1712,7 +1723,7 @@ var require_receiver = __commonJS({
           }
           data = this.consume(this._payloadLength), this._masked && (this._mask[0] | this._mask[1] | this._mask[2] | this._mask[3]) !== 0 && unmask(data, this._mask);
         }
-        if (this._opcode > 7) {
+        if (this._mask = void 0, this._opcode > 7) {
           this.controlMessage(data, cb);
           return;
         }
@@ -1915,7 +1926,7 @@ var require_sender = __commonJS({
         let payloadLength = dataLength;
         dataLength >= 65536 ? (offset += 8, payloadLength = 127) : dataLength > 125 && (offset += 2, payloadLength = 126);
         let target = Buffer.allocUnsafe(merge ? dataLength + offset : offset);
-        return target[0] = options.fin ? options.opcode | 128 : options.opcode, options.rsv1 && (target[0] |= 64), target[1] = payloadLength, payloadLength === 126 ? target.writeUInt16BE(dataLength, 2) : payloadLength === 127 && (target[2] = target[3] = 0, target.writeUIntBE(dataLength, 4, 6)), options.mask ? (target[1] |= 128, target[offset - 4] = mask[0], target[offset - 3] = mask[1], target[offset - 2] = mask[2], target[offset - 1] = mask[3], skipMasking ? [target, data] : merge ? (applyMask(data, mask, target, offset, dataLength), [target]) : (applyMask(data, mask, data, 0, dataLength), [target, data])) : [target, data];
+        return target[0] = options.fin ? options.opcode | 128 : options.opcode, options.rsv1 && (target[0] |= 64), target[1] = payloadLength, payloadLength === 126 ? target.writeUInt16BE(dataLength, 2) : payloadLength === 127 && (target[2] = target[3] = 0, target.writeUIntBE(dataLength, 4, 6)), options.mask ? (target[1] |= 128, target[offset - 4] = mask[0], target[offset - 3] = mask[1], target[offset - 2] = mask[2], target[offset - 1] = mask[3], dataLength ? skipMasking ? [target, data] : merge ? (applyMask(data, mask, target, offset, dataLength), [target]) : (applyMask(data, mask, data, 0, dataLength), [target, data]) : [target]) : dataLength ? [target, data] : [target];
       }
       /**
        * Sends a close message to the other peer.
@@ -2446,7 +2457,7 @@ var require_extension = __commonJS({
 var require_websocket = __commonJS({
   "node_modules/ws/lib/websocket.js"(exports2, module2) {
     "use strict";
-    var EventEmitter = require("events"), https = require("https"), http = require("http"), net = require("net"), tls = require("tls"), { randomBytes, createHash } = require("crypto"), { Duplex, Readable } = require("stream"), { URL: URL2 } = require("url"), PerMessageDeflate = require_permessage_deflate(), Receiver = require_receiver(), Sender = require_sender(), { isBlob } = require_validation(), {
+    var EventEmitter = require("events"), https = require("https"), http = require("http"), net = require("net"), querystring = require("querystring"), tls = require("tls"), { randomBytes, createHash } = require("crypto"), { Duplex, Readable } = require("stream"), { URL: URL2 } = require("url"), PerMessageDeflate = require_permessage_deflate(), Receiver = require_receiver(), Sender = require_sender(), { isBlob } = require_validation(), {
       BINARY_TYPES,
       CLOSE_TIMEOUT,
       EMPTY_BUFFER,
@@ -2467,7 +2478,7 @@ var require_websocket = __commonJS({
        * @param {Object} [options] Connection options
        */
       constructor(address, protocols, options) {
-        super(), this._binaryType = BINARY_TYPES[0], this._closeCode = 1006, this._closeFrameReceived = !1, this._closeFrameSent = !1, this._closeMessage = EMPTY_BUFFER, this._closeTimer = null, this._errorEmitted = !1, this._extensions = {}, this._paused = !1, this._protocol = "", this._readyState = _WebSocket.CONNECTING, this._receiver = null, this._sender = null, this._socket = null, address !== null ? (this._bufferedAmount = 0, this._isServer = !1, this._redirects = 0, protocols === void 0 ? !options || options.protocols === void 0 ? protocols = [] : Array.isArray(options.protocols) ? protocols = options.protocols : protocols = [options.protocols] : Array.isArray(protocols) || (typeof protocols == "object" && protocols !== null ? (options = protocols, options.protocols === void 0 ? protocols = [] : Array.isArray(options.protocols) ? protocols = options.protocols : protocols = [options.protocols]) : protocols = [protocols]), initAsClient(this, address, protocols, options)) : (this._autoPong = options.autoPong, this._closeTimeout = options.closeTimeout, this._isServer = !0);
+        super(), this._binaryType = BINARY_TYPES[0], this._closeCode = 1006, this._closeFrameReceived = !1, this._closeFrameSent = !1, this._closeMessage = EMPTY_BUFFER, this._closeTimer = null, this._errorEmitted = !1, this._extensions = {}, this._paused = !1, this._protocol = "", this._readyState = _WebSocket.CONNECTING, this._receiver = null, this._sender = null, this._socket = null, address !== null ? (this._bufferedAmount = 0, this._isServer = !1, this._redirects = 0, protocols === void 0 ? !options || options.protocols === void 0 ? protocols = [] : Array.isArray(options.protocols) ? protocols = options.protocols : protocols = [options.protocols] : Array.isArray(protocols) || (typeof protocols == "object" && protocols !== null ? (options = protocols, options.protocols === void 0 ? protocols = [] : Array.isArray(options.protocols) ? protocols = options.protocols : protocols = [options.protocols]) : protocols = [protocols]), options = initAsClient(this, address, protocols, options)) : this._isServer = !0, options.autoPong && (this._autoPong = !0, this._autoPongComplete = () => autoPongComplete(this), this._pendingAutoPongs = 0, this._maxPendingAutoPongs = options.maxPendingAutoPongs | 0), this._closeTimeout = options.closeTimeout;
       }
       /**
        * For historical reasons, the custom "nodebuffer" type is used by the default
@@ -2796,6 +2807,7 @@ var require_websocket = __commonJS({
         maxBufferedChunks: 262144,
         maxFragments: 16384,
         maxPayload: 104857600,
+        maxPendingAutoPongs: 60,
         skipUTF8Validation: !1,
         perMessageDeflate: !0,
         followRedirects: !1,
@@ -2811,7 +2823,7 @@ var require_websocket = __commonJS({
         path: void 0,
         port: void 0
       };
-      if (websocket._autoPong = opts.autoPong, websocket._closeTimeout = opts.closeTimeout, !protocolVersions.includes(opts.protocolVersion))
+      if (!protocolVersions.includes(opts.protocolVersion))
         throw new RangeError(
           `Unsupported protocol version: ${opts.protocolVersion} (supported versions: ${protocolVersions.join(", ")})`
         );
@@ -2824,7 +2836,7 @@ var require_websocket = __commonJS({
         } catch {
           throw new SyntaxError(`Invalid URL: ${address}`);
         }
-      parsedUrl.protocol === "http:" ? parsedUrl.protocol = "ws:" : parsedUrl.protocol === "https:" && (parsedUrl.protocol = "wss:"), websocket._url = parsedUrl.href;
+      (parsedUrl.protocol === "http:" || parsedUrl.protocol === "https:") && (parsedUrl = new URL2(parsedUrl), parsedUrl.protocol = parsedUrl.protocol === "http:" ? "ws:" : "wss:"), websocket._url = parsedUrl.href;
       let isSecure = parsedUrl.protocol === "wss:", isIpcUrl = parsedUrl.protocol === "ws+unix:", invalidUrlMessage;
       if (parsedUrl.protocol !== "ws:" && !isSecure && !isIpcUrl ? invalidUrlMessage = `The URL's protocol must be one of "ws:", "wss:", "http:", "https:", or "ws+unix:"` : isIpcUrl && !parsedUrl.pathname ? invalidUrlMessage = "The URL's pathname is empty" : parsedUrl.hash && (invalidUrlMessage = "The URL contains a fragment identifier"), invalidUrlMessage) {
         let err = new SyntaxError(invalidUrlMessage);
@@ -2856,9 +2868,13 @@ var require_websocket = __commonJS({
         }
         opts.headers["Sec-WebSocket-Protocol"] = protocols.join(",");
       }
-      if (opts.origin && (opts.protocolVersion < 13 ? opts.headers["Sec-WebSocket-Origin"] = opts.origin : opts.headers.Origin = opts.origin), (parsedUrl.username || parsedUrl.password) && (opts.auth = `${parsedUrl.username}:${parsedUrl.password}`), isIpcUrl) {
-        let parts = opts.path.split(":");
-        opts.socketPath = parts[0], opts.path = parts[1];
+      if (opts.origin && (opts.protocolVersion < 13 ? opts.headers["Sec-WebSocket-Origin"] = opts.origin : opts.headers.Origin = opts.origin), parsedUrl.username || parsedUrl.password) {
+        let username = querystring.unescape(parsedUrl.username), password = querystring.unescape(parsedUrl.password);
+        opts.auth = `${username}:${password}`;
+      }
+      if (isIpcUrl) {
+        let i = opts.path.indexOf(":");
+        i === -1 ? (opts.socketPath = opts.path, opts.path = "") : (opts.socketPath = opts.path.slice(0, i), opts.path = opts.path.slice(i + 1));
       }
       let req;
       if (opts.followRedirects) {
@@ -2872,10 +2888,18 @@ var require_websocket = __commonJS({
           let isSameHost = isIpcUrl ? websocket._originalIpc ? opts.socketPath === websocket._originalHostOrSocketPath : !1 : websocket._originalIpc ? !1 : parsedUrl.host === websocket._originalHostOrSocketPath;
           (!isSameHost || websocket._originalSecure && !isSecure) && (delete opts.headers.authorization, delete opts.headers.cookie, isSameHost || delete opts.headers.host, opts.auth = void 0);
         }
-        opts.auth && !options.headers.authorization && (options.headers.authorization = "Basic " + Buffer.from(opts.auth).toString("base64")), req = websocket._req = request(opts), websocket._redirects && websocket.emit("redirect", websocket.url, req);
+        opts.auth && !options.headers.authorization && (options.headers.authorization = "Basic " + Buffer.from(opts.auth).toString("base64"));
+        try {
+          req = websocket._req = request(opts);
+        } catch (err) {
+          if (websocket._redirects === 0) throw err;
+          emitErrorAndClose(websocket, err);
+          return;
+        }
+        websocket._redirects && websocket.emit("redirect", websocket.url, req);
       } else
         req = websocket._req = request(opts);
-      opts.timeout && req.on("timeout", () => {
+      return opts.timeout && req.on("timeout", () => {
         abortHandshake(websocket, req, "Opening handshake has timed out");
       }), req.on("error", (err) => {
         req === null || req[kAborted] || (req = websocket._req = null, emitErrorAndClose(websocket, err));
@@ -2954,7 +2978,7 @@ var require_websocket = __commonJS({
           maxPayload: opts.maxPayload,
           skipUTF8Validation: opts.skipUTF8Validation
         });
-      }), opts.finishRequest ? opts.finishRequest(req, websocket) : req.end();
+      }), opts.finishRequest ? opts.finishRequest(req, websocket) : req.end(), opts;
     }
     function emitErrorAndClose(websocket, err) {
       websocket._readyState = WebSocket.CLOSING, websocket._errorEmitted = !0, websocket.emit("error", err), websocket.emitClose();
@@ -2984,7 +3008,7 @@ var require_websocket = __commonJS({
     }
     function receiverOnConclude(code, reason) {
       let websocket = this[kWebSocket];
-      websocket._closeFrameReceived = !0, websocket._closeMessage = reason, websocket._closeCode = code, websocket._socket[kWebSocket] !== void 0 && (websocket._socket.removeListener("data", socketOnData), process.nextTick(resume, websocket._socket), code === 1005 ? websocket.close() : websocket.close(code, reason));
+      websocket._closeFrameReceived = !0, websocket._closeCode = code, reason.length === 0 ? websocket._closeMessage = EMPTY_BUFFER : (websocket._closeMessage = Buffer.allocUnsafeSlow(reason.length), websocket._closeMessage.set(reason)), websocket._socket[kWebSocket] !== void 0 && (websocket._socket.removeListener("data", socketOnData), process.nextTick(resume, websocket._socket), code === 1005 ? websocket.close() : websocket.close(code, reason));
     }
     function receiverOnDrain() {
       let websocket = this[kWebSocket];
@@ -3002,7 +3026,10 @@ var require_websocket = __commonJS({
     }
     function receiverOnPing(data) {
       let websocket = this[kWebSocket];
-      websocket._autoPong && websocket.pong(data, !this._isServer, NOOP), websocket.emit("ping", data);
+      websocket._autoPong && websocket.readyState === WebSocket.OPEN && (websocket._maxPendingAutoPongs > 0 && websocket._pendingAutoPongs >= websocket._maxPendingAutoPongs ? websocket.terminate() : (websocket._pendingAutoPongs++, websocket.pong(data, !this._isServer, websocket._autoPongComplete))), websocket.emit("ping", data);
+    }
+    function autoPongComplete(websocket) {
+      websocket._pendingAutoPongs--;
     }
     function receiverOnPong(data) {
       this[kWebSocket].emit("pong", data);
