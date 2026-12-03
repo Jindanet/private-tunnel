@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.4.6 — 2026-12-04
+
+- Reserve specific public TCP ports per client key, reserve a count, or keep dynamic allocation. The admin and desktop apps require typed confirmation for disruptive changes, including key rotation.
+- Desktop, CLI and Termux clients reconnect after a confirmed DNS or Cloudflare origin change. The standalone client includes the route checks and `ws` 8.23.1.
+- Arduino library 0.1.2 retries temporary access failures and periodically reopens idle tunnels through the configured hostname. Upload firmware built with the new library to enable this behavior on deployed boards.
+
 ## 1.4.5 — 2026-11-18
 
 - Fix a TCP cancellation race reproduced on Windows CI: late data for a cancelled stream could outlive its bounded tombstone and close the shared tunnel. Negotiate a TCP reset acknowledgement before retiring cancelled records; retain bounded queues, credits and admission limits, with the existing wire behavior for older peers.
