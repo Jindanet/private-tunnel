@@ -17,6 +17,7 @@ const {
   buildTunnelProfileClientId, saveConfig, loadConfig,
 } = require('../client/cli');
 const TunnelUI = require('../client/ui');
+const { forwardRequest } = require('../client/local-forwarder');
 const v4 = require('../shared/tunnel-v4');
 const { MSG, FRAME_REQUEST_BODY, FRAME_RESPONSE_BODY, FRAME_TCP_DATA } = v4;
 const TOKEN = 'termux-test-only-access-key-32-characters';
@@ -48,6 +49,21 @@ test('targets accept HTTP, host:port and IPv6 and reject malformed ports without
   assert.throws(() => tunnelProfile('tcp', '3000', '', true), /HTTP/);
   assert.throws(() => tunnelProfile('tcp', 'http://localhost:3000'), /TCP target/);
   assert.throws(() => tunnelProfile('http', '3000', 'https://example.com'), /publish domain/);
+});
+
+test('HTTP forwarding brackets IPv6 in Host and keeps the socket hostname bare', async (t) => {
+  const request = t.mock.method(http, 'request', (_options, onResponse) => {
+    const stream = new PassThrough();
+    stream.once('finish', () => onResponse({ statusCode: 200, headers: {} }));
+    return stream;
+  });
+  for (const target of ['[::1]:3000', '127.0.0.1:8080', 'app.test:80']) {
+    const { localHost, localPort } = parseTarget(target);
+    await forwardRequest(localHost, localPort, 'GET', '/', { host: 'public.test' }, []);
+    const [options] = request.mock.calls.at(-1).arguments;
+    assert.equal(options.hostname, localHost);
+    assert.equal(options.headers.host, target);
+  }
 });
 
 test('connection validates secure endpoints and never accepts a URL query as credentials', () => {

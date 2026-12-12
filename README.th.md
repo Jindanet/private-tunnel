@@ -90,7 +90,7 @@ node ptunnel.js startup status
 ```bash
 git clone https://github.com/Jindanet/private-tunnel.git
 cd private-tunnel
-npm ci
+npm ci --omit=dev
 cp .env.example .env
 # แก้โดเมนและที่เก็บข้อมูลให้ตรงกับเครื่องก่อนเริ่ม
 npm run server

@@ -148,7 +148,7 @@ test('heartbeat eviction releases an assigned HTTP host through normal socket te
   assert.equal(f.time.intervals.size, 0);
 });
 
-function clientFixture(random = 0.5, netOverride = null) {
+function clientFixture(random = 0.5, netOverride = null, options = {}) {
   const time = timers();
   const filename = path.resolve(__dirname, '../client/tunnel-client.js');
   const localRequire = createRequire(filename);
@@ -169,6 +169,7 @@ function clientFixture(random = 0.5, netOverride = null) {
   const errors = [];
   const client = new module.exports({
     serverUrl: 'ws://127.0.0.1:8080', localPort: 3000,
+    ...options,
     onError: (error) => errors.push(error),
   });
   return { time, client, errors };
@@ -196,6 +197,38 @@ test('a healthy local TCP stream survives ten virtual idle minutes and accepts s
   f.client._handleBinaryFrame(encodeDataFrame(FRAME_TCP_DATA, id, payload));
   assert.deepEqual(Buffer.concat(stream.written), payload);
   f.client._clearTcpSockets();
+});
+
+test('a refused local TCP connection reports one failed attempt with the configured target', () => {
+  const stream = Object.assign(new EventEmitter(), { setNoDelay() {}, setKeepAlive() {} });
+  const requests = [];
+  const { client } = clientFixture(0.5, { createConnection: () => stream }, {
+    localHost: '::1', onRequest: (info) => requests.push(info),
+  });
+  client.ws = new Socket();
+  client.ws.open();
+  client._handleTcpConnect('b0000000-0000-4000-8000-000000000002');
+  stream.emit('error', Object.assign(new Error('refused'), { code: 'ECONNREFUSED' }));
+  stream.emit('close', true);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].error, 'ECONNREFUSED');
+  assert.match(requests[0].path, /\[::1\]:3000/);
+  assert.equal(client.tcpSockets.size, 0);
+  client.disconnect();
+});
+
+test('a v4-only client rejects explicit and implicit selection of v1 as a terminal setup error', () => {
+  for (const selection of [{ dataTransportVersion: 1 }, {}]) {
+    const { client, errors, time } = clientFixture(0.5, null, { dataTransportVersions: [4] });
+    client.connect();
+    client.ws.open();
+    client.ws.control({ type: MSG.TUNNEL_ASSIGNED, ...selection });
+    assert.equal(client.dataTransportSelected, false);
+    assert.equal(client.shouldReconnect, false);
+    assert.equal(errors.length, 1);
+    assert.equal(errors[0].code, 'ETUNNELSETUP');
+    assert.equal(time.timeouts.size, 0);
+  }
 });
 
 test('a silent server is terminated locally and retried, while heartbeat refresh and disconnect clear the watchdog', () => {

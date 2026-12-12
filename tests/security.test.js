@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
+const { performance } = require('node:perf_hooks');
 const { hashPassword, verifyPasswordHash, serializeInlineJson, isAdminHost, isSameOriginMutation,
   authenticateTunnel, isValidTunnelToken, validateTunnelToken, createAttemptLimiter, clientIp, redactLogUrl } = require('../server/security');
 const { getExternalWebUrl, validateTunnelInput } = require('../app/security');
@@ -94,6 +95,35 @@ test('attempt limiter bounds attempts and identity storage', () => {
   assert.equal(limiter.take('a'), true);
   assert.equal(limiter.take('a'), false);
   assert.equal(limiter.take('b'), false);
+});
+
+test('attempt limiter expires fixed windows in order and reuses capacity', (t) => {
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const limiter = createAttemptLimiter({ max: 2, capacity: 2, windowMs: 10 });
+  assert.equal(limiter.take('a'), true);
+  now = 5;
+  assert.equal(limiter.take('b'), true);
+  now = 9;
+  assert.equal(limiter.take('a'), true);
+  assert.equal(limiter.take('a'), false);
+  assert.equal(limiter.take('c'), false);
+
+  now = 10;
+  assert.equal(limiter.take('a'), true, 'later attempts did not extend the first window');
+  assert.equal(limiter.take('b'), true);
+  assert.equal(limiter.take('b'), false, 'the later window kept its count');
+  assert.equal(limiter.take('c'), false);
+
+  now = 15;
+  assert.equal(limiter.take('c'), true, 'b expires before the renewed a window');
+  assert.equal(limiter.take('b'), false, 'both slots are in use again');
+  assert.equal(limiter.take('a'), true);
+  assert.equal(limiter.take('a'), false);
+
+  now = 25;
+  assert.equal(limiter.take('d'), true);
+  assert.equal(limiter.take('e'), true, 'both expired slots are reusable');
 });
 
 test('metadata logs redact URL secrets while forwarding URLs can remain intact', () => {

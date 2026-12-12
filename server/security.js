@@ -1,4 +1,5 @@
 const crypto = require('node:crypto');
+const { performance } = require('node:perf_hooks');
 const { promisify } = require('node:util');
 const derive = promisify(crypto.scrypt);
 const LEGACY_PASSWORD_HASH_CUTOFF = Date.parse('2027-01-01T00:00:00.000Z');
@@ -69,8 +70,12 @@ function createAttemptLimiter({ max = 5, windowMs = 60000, capacity = 10000 } = 
   const entries = new Map();
   return {
     take(key) {
-      const now = Date.now();
-      for (const [ip, entry] of entries) if (entry.until <= now) entries.delete(ip);
+      const now = performance.now();
+      // Fixed windows on a monotonic clock expire in Map insertion order.
+      for (const [ip, entry] of entries) {
+        if (entry.until <= now) entries.delete(ip);
+        else break;
+      }
       let entry = entries.get(key);
       if (!entry) {
         if (entries.size >= capacity) return false;

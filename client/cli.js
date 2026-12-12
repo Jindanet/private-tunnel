@@ -9,6 +9,7 @@ const readline = require('node:readline/promises');
 const { Writable } = require('node:stream');
 const { parsePublicTcpPort } = require('../shared/protocol');
 const { requireSecureServerWebSocketUrl } = require('./server-url');
+const { formatLocalTarget } = require('./local-forwarder');
 const TunnelUI = require('./ui');
 const { createStartupManager } = require('./startup');
 const CLIENT_VERSION = require('../package.json').version;
@@ -96,8 +97,7 @@ function tunnelProfile(type, target, domain = '', root = false, subdomain = '', 
 }
 
 function targetOf(profile) {
-  const host = String(profile.localHost || 'localhost');
-  return `${host.includes(':') ? `[${host}]` : host}:${profile.localPort}`;
+  return formatLocalTarget(String(profile.localHost || 'localhost'), profile.localPort);
 }
 
 function savedTunnel(config) {

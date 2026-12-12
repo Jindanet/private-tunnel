@@ -3,7 +3,7 @@ const net = require('node:net');
 const os = require('node:os');
 const { MSG, PROTOCOL_VERSION, DATA_TRANSPORT_VERSION, TCP_END, FRAME_REQUEST_BODY, FRAME_RESPONSE_BODY, FRAME_TCP_DATA,
   selectTransport, getTransportVersion, supportsTcpResetAck, receiveControl, decodeDataFrame, sendControl, sendData, writeFrame, discardFrame, cancelStream } = require('../shared/tunnel-v4');
-const { createForwardRequest } = require('./local-forwarder');
+const { createForwardRequest, formatLocalTarget } = require('./local-forwarder');
 const { requireSecureServerWebSocketUrl } = require('./server-url');
 const { watchServerRoute } = require('./server-route');
 
@@ -158,10 +158,10 @@ class TunnelClient {
       const resetAck = version === DATA_TRANSPORT_VERSION && this.tcpResetAck && msg.tcpResetAck === true;
       if ((this.dataTransportSelected && version !== this.dataTransportVersion)
         || (this.dataTransportSelected && resetAck !== supportsTcpResetAck(this.ws))
-        || (version !== 1 && (version !== DATA_TRANSPORT_VERSION || !this.dataTransportVersions.includes(version)))) {
+        || !this.dataTransportVersions.includes(version)) {
         this.shouldReconnect = false;
         this.ws.close(1002, 'Unsupported data transport');
-        this.onError(new Error('Server selected an unsupported data transport.'));
+        this.onError(Object.assign(new Error('Server selected an unsupported data transport.'), { code: 'ETUNNELSETUP' }));
         return;
       }
       if (version === DATA_TRANSPORT_VERSION) selectTransport(this.ws, version, { isServer: false,
@@ -257,14 +257,16 @@ class TunnelClient {
     if (typeof connId !== 'string' || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(connId)) return;
     if (this.tcpSockets.has(connId) || this.tcpSockets.size >= 128) return;
     const modern = getTransportVersion(this.ws) === DATA_TRANSPORT_VERSION;
+    const startedAt = Date.now();
+    const target = formatLocalTarget(this.localHost, this.localPort);
     const sock = net.createConnection({ host: this.localHost, port: this.localPort, allowHalfOpen: modern });
+    let connected = false;
     let socketError = null;
     sock.setNoDelay(true);
     sock.setKeepAlive(true, 30000);
     // RDP/SSH can be healthy while their application stream is idle. The
     // server owns an optional idle policy; keepalive detects dead TCP peers.
     this.tcpSockets.set(connId, sock);
-    this.onRequest({ method: 'TCP', path: `→ localhost:${this.localPort}`, statusCode: 0, latency: 0 });
 
     sock.on('data', (chunk) => {
       if (this.ws && this.ws.readyState === this.ws.OPEN) {
@@ -278,6 +280,10 @@ class TunnelClient {
 
     sock.on('close', (hadError) => {
       this.tcpSockets.delete(connId);
+      if (!connected && socketError) {
+        this.onRequest({ method: 'TCP', path: `failed → ${target}`, statusCode: 502,
+          latency: Date.now() - startedAt, error: socketError });
+      }
       this.onDiagnostic(`TCP ${connId} closed: ${socketError || (sock._tunnelRemoteReset ? 'remote reset' : sock._tunnelDisconnected ? 'tunnel disconnected' : hadError ? 'socket error' : 'socket closed')}; read=${sock.bytesRead || 0} written=${sock.bytesWritten || 0} eof=${Boolean(sock.readableEnded)} finished=${Boolean(sock.writableFinished)}`);
       if (!sock._tunnelRemoteReset && (hadError || !modern || !sock.readableEnded || !sock.writableFinished)
         && this.ws && this.ws.readyState === this.ws.OPEN) {
@@ -285,8 +291,9 @@ class TunnelClient {
       }
     });
 
-    sock.on('connect', () => {
-      this.onRequest({ method: 'TCP', path: `connected → localhost:${this.localPort}`, statusCode: 200, latency: 0 });
+    sock.once('connect', () => {
+      connected = true;
+      this.onRequest({ method: 'TCP', path: `connected → ${target}`, statusCode: 200, latency: Date.now() - startedAt });
     });
 
     sock.on('error', (error) => { socketError = error.code || 'socket error'; }); // close resets once.

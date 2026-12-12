@@ -19,7 +19,7 @@
 
 ## Work on the app
 
-Use Node.js **22.12+** and dependencies from the lockfile:
+For development and packaging, use Node.js **22.22.2+ on the 22.x line** or **24.15.0+ on the 24.x line**. The native build tool `node-gyp` requires these patch levels for its updated archive library. The server and standalone CLI still support Node.js 22.12+.
 
 ```bash
 npm ci

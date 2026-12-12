@@ -1,8 +1,12 @@
 const http = require('node:http');
 
+function formatLocalTarget(host, port) {
+  return `${host.includes(':') ? `[${host}]` : host}:${port}`;
+}
+
 function createForwardRequest(host, port, method, path, headers) {
   const fwdHeaders = { ...headers };
-  fwdHeaders.host = `${host}:${port}`;
+  fwdHeaders.host = formatLocalTarget(host, port);
   delete fwdHeaders.connection;
   delete fwdHeaders.upgrade;
 
@@ -59,4 +63,4 @@ async function forwardRequest(host, port, method, path, headers, bodyChunks) {
   return stream.responsePromise;
 }
 
-module.exports = { forwardRequest, createForwardRequest };
+module.exports = { forwardRequest, createForwardRequest, formatLocalTarget };

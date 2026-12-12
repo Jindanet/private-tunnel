@@ -208,6 +208,24 @@ test('v4 splits arbitrary HTTP and TCP bytes into bounded frames in both directi
   }
 });
 
+test('v4 joins queued chunks across a frame boundary without losing bytes or queue counts', async (t) => {
+  const { server, client } = pair(t);
+  const streamId = id(3);
+  await startTcp(server, client, streamId);
+  const chunks = [Buffer.alloc(MAX_FRAME_BYTES - 2, 0xaa), Buffer.from('123456789'), Buffer.alloc(7, 0xbb)];
+  for (const chunk of chunks) {
+    assert.equal(protocol.sendData(server, FRAME_TCP_DATA, streamId, chunk), true);
+  }
+  assert.equal(protocol.getTransportStats(server).queuedChunks, chunks.length);
+  await eventually(() => client.frames.length === 2, 'both frames arrive');
+  const payloads = client.frames.map((frame) => frame.data);
+  assert.deepEqual(payloads.map((payload) => payload.length), [MAX_FRAME_BYTES, 14]);
+  assert.deepEqual(Buffer.concat(payloads), Buffer.concat(chunks));
+  const stats = protocol.getTransportStats(server);
+  assert.equal(stats.queuedChunks, 0);
+  assert.equal(stats.queuedBytes, 0);
+});
+
 test('a destination write callback controls credit while another stream continues', async (t) => {
   const slowId = id(4);
   const fastId = id(5);

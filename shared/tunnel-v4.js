@@ -215,18 +215,15 @@ function pollDrain(state) {
   state.timer.unref?.();
 }
 
-function take(state, record, size) {
-  const parts = [];
-  let remaining = size;
-  while (remaining) {
+function copyQueuedData(state, record, frame, offset) {
+  while (offset < frame.length) {
     const head = record.queue[0];
-    const length = Math.min(head.length, remaining);
-    parts.push(head.subarray(0, length));
+    const length = Math.min(head.length, frame.length - offset);
+    head.copy(frame, offset, 0, length);
     if (length === head.length) { record.queue.shift(); state.queuedChunks--; }
     else record.queue[0] = head.subarray(length);
-    remaining -= length;
+    offset += length;
   }
-  return parts.length === 1 ? parts[0] : Buffer.concat(parts, size);
 }
 
 function flush(state) {
@@ -259,13 +256,12 @@ function flush(state) {
     const length = Math.min(MAX_FRAME_BYTES, record.queuedBytes,
       WINDOW - record.sentOutstanding - FRAME_CREDIT_OVERHEAD,
       CONNECTION_WINDOW - state.sentOutstandingBytes - FRAME_CREDIT_OVERHEAD);
-    const chunk = take(state, record, length);
-    record.queuedBytes -= length;
-    state.queuedBytes -= length;
     const frame = Buffer.allocUnsafe(17 + length);
     frame[0] = 0x40 | expectedType(state, record, true);
     record.idBytes.copy(frame, 1);
-    chunk.copy(frame, 17);
+    copyQueuedData(state, record, frame, 17);
+    record.queuedBytes -= length;
+    state.queuedBytes -= length;
     // Account before send: a synchronous test peer can acknowledge immediately.
     const credit = length + FRAME_CREDIT_OVERHEAD;
     record.sentOutstanding += credit;

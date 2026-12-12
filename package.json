@@ -47,8 +47,18 @@
   },
   "overrides": {
     "@electron/get": "^5.1.0",
+    "@electron/rebuild": {
+      "node-gyp@12": "^13.2.0"
+    },
+    "@electron/universal": {
+      "minimatch@9": "^11.0.12"
+    },
+    "@yao-pkg/pkg": {
+      "tar@7": "^8.1.7"
+    },
     "app-builder-lib": {
-      "minimatch@>=7 <11": "^11.0.9"
+      "minimatch@10": "^11.0.12",
+      "tar@7": "^8.1.7"
     }
   },
   "allowScripts": {

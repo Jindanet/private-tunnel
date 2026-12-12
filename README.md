@@ -90,7 +90,7 @@ You need a publicly reachable server, DNS names you control and HTTPS terminatio
 ```bash
 git clone https://github.com/Jindanet/private-tunnel.git
 cd private-tunnel
-npm ci
+npm ci --omit=dev
 cp .env.example .env
 # Set your real domains and storage paths before starting.
 npm run server

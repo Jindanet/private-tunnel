@@ -278,6 +278,23 @@ test('optional protocol negotiation accepts legacy and current clients while a m
   ws.close();
 });
 
+test('even in compatibility mode the gateway only selects a transport offered by the client', async () => {
+  const { manager } = fixture({ runtimeConfig: { requireDataTransportV4: false } });
+  const ws = socket();
+  manager.handleNewClient(ws, '127.0.0.1');
+  for (const dataTransportVersions of [[], [2, 3]]) {
+    ws.control({ type: MSG.TUNNEL_OPEN, dataTransportVersions });
+    await flush();
+    assert.equal(ws.messages.at(-1).type, MSG.TUNNEL_ERROR);
+    assert.equal(manager.tunnels.size, 0);
+  }
+  ws.control({ type: MSG.TUNNEL_OPEN, dataTransportVersions: [3, 1] });
+  await flush();
+  assert.equal(ws.messages.at(-1).type, MSG.TUNNEL_ASSIGNED);
+  assert.equal(manager.tunnels.size, 1);
+  ws.close();
+});
+
 test('v4 negotiation is explicit, idempotent and cannot downgrade an active WebSocket', async () => {
   const { manager } = fixture();
   const ws = socket();

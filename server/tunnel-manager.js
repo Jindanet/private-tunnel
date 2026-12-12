@@ -170,7 +170,13 @@ class TunnelManager {
           sendControl(ws, {type: MSG.TUNNEL_ERROR, message: 'Invalid data transport capabilities.'});
           return;
         }
-        const selectedVersion = msg.dataTransportVersions?.includes(DATA_TRANSPORT_VERSION) ? DATA_TRANSPORT_VERSION : 1;
+        // Only legacy clients that omit the capability list implicitly offer v1.
+        const offered = msg.dataTransportVersions ?? [1];
+        const selectedVersion = offered.includes(DATA_TRANSPORT_VERSION) ? DATA_TRANSPORT_VERSION : 1;
+        if (!offered.includes(selectedVersion)) {
+          sendControl(ws, { type: MSG.TUNNEL_ERROR, message: 'No compatible data transport version.' });
+          return;
+        }
         if (selectedVersion !== DATA_TRANSPORT_VERSION && this.runtimeConfig.requireDataTransportV4 && !isDeviceBridge(ws)) {
           sendControl(ws, { type: MSG.TUNNEL_ERROR, message: 'Update your client: this server requires data transport v4.' });
           return;

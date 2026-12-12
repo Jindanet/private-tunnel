@@ -288,7 +288,10 @@ test('v4 TCP preserves an upload larger than its window and the response after v
   }));
   const port = await listen(local);
   const remote = await gateway(t);
-  const tunnel = await connectTunnel(t, port, remote.wsPort, { tunnelType: 'tcp' });
+  const requests = [];
+  const tunnel = await connectTunnel(t, port, remote.wsPort, {
+    tunnelType: 'tcp', onRequest: (info) => requests.push(info),
+  });
   assertSelected(tunnel, 4);
   const publicPort = Number(new URL(`tcp://${tunnel.assignment.url}`).port);
   assert.ok(Number.isInteger(publicPort) && publicPort > 0);
@@ -314,6 +317,9 @@ test('v4 TCP preserves an upload larger than its window and the response after v
   assert.equal(received.length, reply.length);
   assert.equal(digest(received), digest(reply));
   assert.deepEqual(received, reply);
+  assert.equal(requests.length, 1, 'A single TCP connection counts once');
+  assert.equal(requests[0].statusCode, 200);
+  assert.ok(requests[0].path.includes(`${LOOPBACK}:${port}`));
   assert.deepEqual(tunnel.errors, []);
 });
 
@@ -484,5 +490,6 @@ test(`an established v4 connection rejects a second assignment that tries to ${c
   assert.equal(require('../shared/tunnel-v4').supportsTcpResetAck(tunnel.client.ws),false,'A v4 server that omits the capability still uses the old wire protocol');
   assert.equal(tunnel.client.shouldReconnect,false);
   assert.match(tunnel.errors.at(-1).message,/unsupported data transport/i);
+  assert.equal(tunnel.errors.at(-1).code, 'ETUNNELSETUP');
 });
 }

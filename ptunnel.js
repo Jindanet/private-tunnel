@@ -182,6 +182,51 @@ var require_server_url = __commonJS({
   }
 });
 
+// client/local-forwarder.js
+var require_local_forwarder = __commonJS({
+  "client/local-forwarder.js"(exports2, module2) {
+    var http = require("node:http");
+    function formatLocalTarget(host, port) {
+      return `${host.includes(":") ? `[${host}]` : host}:${port}`;
+    }
+    function createForwardRequest(host, port, method, path, headers) {
+      let fwdHeaders = { ...headers };
+      fwdHeaders.host = formatLocalTarget(host, port), delete fwdHeaders.connection, delete fwdHeaders.upgrade;
+      let localReq = null, settled = !1, rejectResponse, responsePromise = new Promise((resolve, reject) => {
+        rejectResponse = reject, localReq = http.request({
+          hostname: host,
+          port,
+          method,
+          path,
+          headers: fwdHeaders
+        }, (localRes) => {
+          settled = !0, resolve({
+            statusCode: localRes.statusCode,
+            headers: localRes.headers,
+            bodyStream: localRes
+          });
+        }), localReq.on("error", (err) => {
+          settled || (settled = !0, reject(err));
+        });
+      });
+      return {
+        localReq,
+        responsePromise,
+        abort(err) {
+          !settled && rejectResponse && (settled = !0, rejectResponse(err)), localReq && !localReq.destroyed && localReq.destroy(err);
+        }
+      };
+    }
+    async function forwardRequest(host, port, method, path, headers, bodyChunks) {
+      let stream = createForwardRequest(host, port, method, path, headers);
+      for (let chunk of bodyChunks)
+        stream.localReq.write(chunk);
+      return stream.localReq.end(), stream.responsePromise;
+    }
+    module2.exports = { forwardRequest, createForwardRequest, formatLocalTarget };
+  }
+});
+
 // client/ui.js
 var require_ui = __commonJS({
   "client/ui.js"(exports2, module2) {
@@ -755,8 +800,18 @@ var require_package = __commonJS({
       },
       overrides: {
         "@electron/get": "^5.1.0",
+        "@electron/rebuild": {
+          "node-gyp@12": "^13.2.0"
+        },
+        "@electron/universal": {
+          "minimatch@9": "^11.0.12"
+        },
+        "@yao-pkg/pkg": {
+          "tar@7": "^8.1.7"
+        },
         "app-builder-lib": {
-          "minimatch@>=7 <11": "^11.0.9"
+          "minimatch@10": "^11.0.12",
+          "tar@7": "^8.1.7"
         }
       },
       allowScripts: {
@@ -3228,13 +3283,11 @@ var require_tunnel_v4 = __commonJS({
         }
       }, 5), state.timer.unref?.());
     }
-    function take(state, record, size) {
-      let parts = [], remaining = size;
-      for (; remaining; ) {
-        let head = record.queue[0], length = Math.min(head.length, remaining);
-        parts.push(head.subarray(0, length)), length === head.length ? (record.queue.shift(), state.queuedChunks--) : record.queue[0] = head.subarray(length), remaining -= length;
+    function copyQueuedData(state, record, frame, offset) {
+      for (; offset < frame.length; ) {
+        let head = record.queue[0], length = Math.min(head.length, frame.length - offset);
+        head.copy(frame, offset, 0, length), length === head.length ? (record.queue.shift(), state.queuedChunks--) : record.queue[0] = head.subarray(length), offset += length;
       }
-      return parts.length === 1 ? parts[0] : Buffer.concat(parts, size);
     }
     function flush(state) {
       if (state.immediate = null, state.closed) return;
@@ -3260,10 +3313,8 @@ var require_tunnel_v4 = __commonJS({
           record.queuedBytes,
           WINDOW - record.sentOutstanding - FRAME_CREDIT_OVERHEAD,
           CONNECTION_WINDOW - state.sentOutstandingBytes - FRAME_CREDIT_OVERHEAD
-        ), chunk = take(state, record, length);
-        record.queuedBytes -= length, state.queuedBytes -= length;
-        let frame = Buffer.allocUnsafe(17 + length);
-        frame[0] = 64 | expectedType(state, record, !0), record.idBytes.copy(frame, 1), chunk.copy(frame, 17);
+        ), frame = Buffer.allocUnsafe(17 + length);
+        frame[0] = 64 | expectedType(state, record, !0), record.idBytes.copy(frame, 1), copyQueuedData(state, record, frame, 17), record.queuedBytes -= length, state.queuedBytes -= length;
         let credit = length + FRAME_CREDIT_OVERHEAD;
         if (record.sentOutstanding += credit, state.sentOutstandingBytes += credit, state.sentPayloadBytes += length, !rawSend(state, frame)) return;
         budget -= frame.length, ready(state, record);
@@ -3529,48 +3580,6 @@ var require_tunnel_v4 = __commonJS({
   }
 });
 
-// client/local-forwarder.js
-var require_local_forwarder = __commonJS({
-  "client/local-forwarder.js"(exports2, module2) {
-    var http = require("node:http");
-    function createForwardRequest(host, port, method, path, headers) {
-      let fwdHeaders = { ...headers };
-      fwdHeaders.host = `${host}:${port}`, delete fwdHeaders.connection, delete fwdHeaders.upgrade;
-      let localReq = null, settled = !1, rejectResponse, responsePromise = new Promise((resolve, reject) => {
-        rejectResponse = reject, localReq = http.request({
-          hostname: host,
-          port,
-          method,
-          path,
-          headers: fwdHeaders
-        }, (localRes) => {
-          settled = !0, resolve({
-            statusCode: localRes.statusCode,
-            headers: localRes.headers,
-            bodyStream: localRes
-          });
-        }), localReq.on("error", (err) => {
-          settled || (settled = !0, reject(err));
-        });
-      });
-      return {
-        localReq,
-        responsePromise,
-        abort(err) {
-          !settled && rejectResponse && (settled = !0, rejectResponse(err)), localReq && !localReq.destroyed && localReq.destroy(err);
-        }
-      };
-    }
-    async function forwardRequest(host, port, method, path, headers, bodyChunks) {
-      let stream = createForwardRequest(host, port, method, path, headers);
-      for (let chunk of bodyChunks)
-        stream.localReq.write(chunk);
-      return stream.localReq.end(), stream.responsePromise;
-    }
-    module2.exports = { forwardRequest, createForwardRequest };
-  }
-});
-
 // client/server-route.js
 var require_server_route = __commonJS({
   "client/server-route.js"(exports2, module2) {
@@ -3650,7 +3659,7 @@ var require_tunnel_client = __commonJS({
       writeFrame,
       discardFrame,
       cancelStream
-    } = require_tunnel_v4(), { createForwardRequest } = require_local_forwarder(), { requireSecureServerWebSocketUrl } = require_server_url(), { watchServerRoute } = require_server_route(), TunnelClient = class {
+    } = require_tunnel_v4(), { createForwardRequest, formatLocalTarget } = require_local_forwarder(), { requireSecureServerWebSocketUrl } = require_server_url(), { watchServerRoute } = require_server_route(), TunnelClient = class {
       constructor(options) {
         this.serverUrl = requireSecureServerWebSocketUrl(options.serverUrl), this.token = options.token || null, this.localHost = options.localHost || "localhost", this.localPort = options.localPort, this.publicPort = options.publicPort, this.clientId = options.clientId || null, this.tunnelType = options.tunnelType || "http", this.publishDomain = options.publishDomain || "", this.publishMode = options.publishMode === "root" ? "root" : "subdomain", this.desiredSubdomain = String(options.desiredSubdomain || "").trim().toLowerCase(), this.dataTransportVersions = Array.isArray(options.dataTransportVersions) ? options.dataTransportVersions.filter((value) => value === 1 || value === DATA_TRANSPORT_VERSION) : [DATA_TRANSPORT_VERSION, 1], this.dataTransportVersion = 1, this.tcpResetAck = options.tcpResetAck !== !1, this.dataTransportSelected = !1, this.ws = null, this.subdomain = null, this.url = null, this.connected = !1, this.reconnectAttempts = 0, this.maxReconnectDelay = 3e4, this.shouldReconnect = !0, this.reconnectTimer = null, this.serverSilenceTimer = null, this.onConnected = options.onConnected || (() => {
         }), this.onDisconnected = options.onDisconnected || (() => {
@@ -3722,8 +3731,8 @@ var require_tunnel_client = __commonJS({
         if (!(!msg || typeof msg != "object" || Array.isArray(msg))) {
           if (msg.type === MSG.TUNNEL_ASSIGNED && this.publicPort && (msg.tunnelType !== "tcp" || msg.tcpPort !== this.publicPort || msg.tcpPortReserved !== !0) && (msg = { type: MSG.TUNNEL_ERROR, message: "Server did not confirm the reserved public TCP port. Update the server and check the access key reservation." }), msg.type === MSG.TUNNEL_ASSIGNED) {
             let version = msg.dataTransportVersion == null ? 1 : msg.dataTransportVersion, resetAck = version === DATA_TRANSPORT_VERSION && this.tcpResetAck && msg.tcpResetAck === !0;
-            if (this.dataTransportSelected && version !== this.dataTransportVersion || this.dataTransportSelected && resetAck !== supportsTcpResetAck(this.ws) || version !== 1 && (version !== DATA_TRANSPORT_VERSION || !this.dataTransportVersions.includes(version))) {
-              this.shouldReconnect = !1, this.ws.close(1002, "Unsupported data transport"), this.onError(new Error("Server selected an unsupported data transport."));
+            if (this.dataTransportSelected && version !== this.dataTransportVersion || this.dataTransportSelected && resetAck !== supportsTcpResetAck(this.ws) || !this.dataTransportVersions.includes(version)) {
+              this.shouldReconnect = !1, this.ws.close(1002, "Unsupported data transport"), this.onError(Object.assign(new Error("Server selected an unsupported data transport."), { code: "ETUNNELSETUP" }));
               return;
             }
             version === DATA_TRANSPORT_VERSION && selectTransport(this.ws, version, {
@@ -3786,15 +3795,21 @@ var require_tunnel_client = __commonJS({
       }
       _handleTcpConnect(connId) {
         if (typeof connId != "string" || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(connId) || this.tcpSockets.has(connId) || this.tcpSockets.size >= 128) return;
-        let modern = getTransportVersion(this.ws) === DATA_TRANSPORT_VERSION, sock = net.createConnection({ host: this.localHost, port: this.localPort, allowHalfOpen: modern }), socketError = null;
-        sock.setNoDelay(!0), sock.setKeepAlive(!0, 3e4), this.tcpSockets.set(connId, sock), this.onRequest({ method: "TCP", path: `→ localhost:${this.localPort}`, statusCode: 0, latency: 0 }), sock.on("data", (chunk) => {
+        let modern = getTransportVersion(this.ws) === DATA_TRANSPORT_VERSION, startedAt = Date.now(), target = formatLocalTarget(this.localHost, this.localPort), sock = net.createConnection({ host: this.localHost, port: this.localPort, allowHalfOpen: modern }), connected = !1, socketError = null;
+        sock.setNoDelay(!0), sock.setKeepAlive(!0, 3e4), this.tcpSockets.set(connId, sock), sock.on("data", (chunk) => {
           this.ws && this.ws.readyState === this.ws.OPEN && (sendData(this.ws, FRAME_TCP_DATA, connId, chunk, sock) || sock.destroy());
         }), sock.on("end", () => {
           modern && sendControl(this.ws, { type: TCP_END, connId });
         }), sock.on("close", (hadError) => {
-          this.tcpSockets.delete(connId), this.onDiagnostic(`TCP ${connId} closed: ${socketError || (sock._tunnelRemoteReset ? "remote reset" : sock._tunnelDisconnected ? "tunnel disconnected" : hadError ? "socket error" : "socket closed")}; read=${sock.bytesRead || 0} written=${sock.bytesWritten || 0} eof=${!!sock.readableEnded} finished=${!!sock.writableFinished}`), !sock._tunnelRemoteReset && (hadError || !modern || !sock.readableEnded || !sock.writableFinished) && this.ws && this.ws.readyState === this.ws.OPEN && sendControl(this.ws, { type: MSG.TCP_CLOSE, connId });
-        }), sock.on("connect", () => {
-          this.onRequest({ method: "TCP", path: `connected → localhost:${this.localPort}`, statusCode: 200, latency: 0 });
+          this.tcpSockets.delete(connId), !connected && socketError && this.onRequest({
+            method: "TCP",
+            path: `failed → ${target}`,
+            statusCode: 502,
+            latency: Date.now() - startedAt,
+            error: socketError
+          }), this.onDiagnostic(`TCP ${connId} closed: ${socketError || (sock._tunnelRemoteReset ? "remote reset" : sock._tunnelDisconnected ? "tunnel disconnected" : hadError ? "socket error" : "socket closed")}; read=${sock.bytesRead || 0} written=${sock.bytesWritten || 0} eof=${!!sock.readableEnded} finished=${!!sock.writableFinished}`), !sock._tunnelRemoteReset && (hadError || !modern || !sock.readableEnded || !sock.writableFinished) && this.ws && this.ws.readyState === this.ws.OPEN && sendControl(this.ws, { type: MSG.TCP_CLOSE, connId });
+        }), sock.once("connect", () => {
+          connected = !0, this.onRequest({ method: "TCP", path: `connected → ${target}`, statusCode: 200, latency: Date.now() - startedAt });
         }), sock.on("error", (error) => {
           socketError = error.code || "socket error";
         });
@@ -4047,7 +4062,7 @@ var require_startup_runner = __commonJS({
 var require_cli = __commonJS({
   "client/cli.js"(exports2, module2) {
     "use strict";
-    var fs = require("node:fs"), path = require("node:path"), os = require("node:os"), net = require("node:net"), crypto = require("node:crypto"), readline = require("node:readline/promises"), { Writable } = require("node:stream"), { parsePublicTcpPort } = require_protocol(), { requireSecureServerWebSocketUrl } = require_server_url(), TunnelUI = require_ui(), { createStartupManager } = require_startup(), CLIENT_VERSION = require_package().version;
+    var fs = require("node:fs"), path = require("node:path"), os = require("node:os"), net = require("node:net"), crypto = require("node:crypto"), readline = require("node:readline/promises"), { Writable } = require("node:stream"), { parsePublicTcpPort } = require_protocol(), { requireSecureServerWebSocketUrl } = require_server_url(), { formatLocalTarget } = require_local_forwarder(), TunnelUI = require_ui(), { createStartupManager } = require_startup(), CLIENT_VERSION = require_package().version;
     function configPath() {
       return path.resolve(process.env.PTUNNEL_CONFIG_PATH || path.join(os.homedir(), ".ptunnel"));
     }
@@ -4129,8 +4144,7 @@ var require_cli = __commonJS({
       };
     }
     function targetOf(profile) {
-      let host = String(profile.localHost || "localhost");
-      return `${host.includes(":") ? `[${host}]` : host}:${profile.localPort}`;
+      return formatLocalTarget(String(profile.localHost || "localhost"), profile.localPort);
     }
     function savedTunnel(config) {
       let saved = config.lastTunnel;
