@@ -8,6 +8,7 @@ const os = require('node:os');
 const path = require('node:path');
 const http = require('node:http');
 const net = require('node:net');
+const dgram = require('node:dgram');
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
 const { WebSocket } = require('ws');
@@ -66,7 +67,7 @@ function service(t, handler) {
   return server;
 }
 
-async function gateway(t, extraEnvironment = {}) {
+async function gateway(t, extraEnvironment = {}, prepare) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ptunnel-key-integration-'));
   let child;
   t.after(async () => {
@@ -101,6 +102,7 @@ async function gateway(t, extraEnvironment = {}) {
     ALLOW_LEGACY_QUERY_TOKEN: 'false', ALLOW_UNAUTHENTICATED_TUNNELS: 'false',
     HTTP_IDLE_TIMEOUT_MS: '5000', ...extraEnvironment,
   };
+  if (prepare) await prepare(environment, directory);
   child = spawn(process.execPath, [path.resolve(__dirname, '../server/index.js')], {
     cwd: directory, env: environment, windowsHide: true,
   });
@@ -153,6 +155,91 @@ async function gateway(t, extraEnvironment = {}) {
   };
   return { wsPort, proxyPort, admin, issue, stop: () => child.kill() };
 }
+
+test('named services keep a fixed TCP listener across publisher loss and isolate UDP visitors', { timeout: 25000 }, async t => {
+  const hold = net.createServer();
+  const publicTCP = await listen(hold);
+  await new Promise(resolve => hold.close(resolve));
+  async function udp() {
+    const socket = dgram.createSocket('udp4');
+    socket.bind(0, LOOPBACK);
+    await once(socket, 'listening');
+    t.after(() => { try { socket.close(); } catch {} });
+    return socket;
+  }
+  const reservation = await udp();
+  const publicUDP = reservation.address().port;
+  await new Promise(resolve => reservation.close(resolve));
+  let primary, backup, outsider;
+  const remote = await gateway(t, { TCP_BIND_HOST: LOOPBACK, TCP_ALLOWED_PORTS: String(publicTCP) }, async (env, directory) => {
+    const store = require('../server/access-keys').createAccessKeyStore({ dataDir:directory });
+    primary = await store.issue('Primary');
+    backup = await store.issue('Standby');
+    outsider = await store.issue('Outside');
+    env.SERVICES_FILE = path.join(directory, 'services.json');
+    const publishers = [primary.key.id, backup.key.id];
+    fs.writeFileSync(env.SERVICES_FILE, JSON.stringify([
+      { name:'echo', protocol:'tcp', port:publicTCP, visitors:LOOPBACK, publishers },
+      { name:'game', protocol:'udp', port:publicUDP, visitors:'127.0.0.0/8', publishers },
+      { name:'internal', protocol:'peer-tcp', publishers:[primary.key.id], joiner:backup.key.id },
+    ]));
+  });
+  const serverUrl = `ws://${LOOPBACK}:${remote.wsPort}/_private-tunnel/ws`;
+  async function publish(key, tunnelType, localPort) {
+    const assigned = deferred();
+    const client = new TunnelClient({ serverUrl, token:key.token, tunnelType, localHost:LOOPBACK, localPort,
+      service:tunnelType === 'udp' ? 'game' : 'echo', onConnected:assigned.resolve, onError:assigned.reject });
+    t.after(() => { client.disconnect(); client.ws?.terminate(); });
+    client.connect();
+    await deadline(assigned.promise, 'Missing service assignment');
+    return client;
+  }
+  await assert.rejects(publish(outsider, 'tcp', 12345), /not allowed/);
+  await assert.rejects(publish(outsider, 'udp', 12345), /not allowed/);
+  const partner = new WebSocket(serverUrl, 'ptunnel-peer-v1', { headers:{ authorization:'Bearer ' + outsider.token } });
+  await once(partner, 'open');
+  partner.send(JSON.stringify({ role:'share', service:'internal', cert:'a'.repeat(120) }));
+  assert.equal((await deadline(once(partner, 'close'), 'Unauthorized peer remained connected'))[0], 1008);
+  async function publisher(key, tag) {
+    const local = net.createServer(socket => { socket.on('error', () => {}); socket.on('data', data => socket.end(tag + data)); });
+    t.after(() => local.close());
+    return publish(key, 'tcp', await listen(local));
+  }
+  const first = await publisher(primary, 'A');
+  const second = await publisher(backup, 'B');
+  assert.equal(first.url, second.url);
+  async function checkTCP(expected) {
+    const visitor = net.connect(publicTCP, LOOPBACK);
+    t.after(() => visitor.destroy());
+    visitor.write('hello');
+    const [data] = await deadline(once(visitor, 'data'), 'No TCP response');
+    assert.equal(String(data), expected);
+    visitor.destroy();
+  }
+  await checkTCP('Ahello');
+  const closed = once(first.ws, 'close');
+  first.disconnect();
+  await deadline(closed, 'Primary did not disconnect');
+  await checkTCP('Bhello');
+  const local = await udp(), one = await udp(), two = await udp();
+  const sources = new Set();
+  local.on('message', (data, from) => {
+    sources.add(from.port);
+    local.send(data, from.port, from.address);
+  });
+  await publish(primary, 'udp', local.address().port);
+  one.send(Buffer.alloc(1401), publicUDP, LOOPBACK);
+  async function echo(socket, payload) {
+    const received = once(socket, 'message');
+    socket.send(payload, publicUDP, LOOPBACK);
+    const [data, from] = await deadline(received, 'No UDP response');
+    assert.deepEqual(data, payload);
+    assert.equal(from.port, publicUDP);
+  }
+  await Promise.all([echo(one, crypto.randomBytes(1400)), echo(two, Buffer.from('two'))]);
+  await echo(one, Buffer.from('second packet'));
+  assert.equal(sources.size, 2);
+});
 
 test('three regional servers select a healthy TLS endpoint and re-open TCP twice with the same key', { timeout: 35000 }, async t => {
   const tls = require('node:tls');

@@ -21,7 +21,7 @@ The client races credential-free HTTPS checks on up to six DNS addresses and ver
 | `REGION_TCP_ALLOWED_PORTS` | `off` | List preopened local ports such as `30001,31000-31020`. Must be within `TCP_ALLOWED_PORTS` and 30001–40000. |
 | `REGION_PRIORITY` | `0` | 0, 1 and 2 add 0, 400 and 800 ms to the selection time. |
 | `REGION_MIN_FREE_MIB` | `1024` | Sample local data and SQLite volumes every 15 seconds. Pause new regional admissions for low, unreadable or stale capacity over 45 seconds. |
-| `REGION_MAX_TUNNELS` | `200` | Pause regional admissions at this many local WebSockets, from 1 to 200. |
+| `REGION_MAX_TUNNELS` | `200` | Pause regional admissions at this many local WebSockets, from 1 to 200. Clients add 25 ms per full 10% of capacity in use to the probe time when choosing a gateway. |
 | `REGION_SYNC_PORT` | `8083` | Primary loopback listener for Serve. |
 | `REGION_MAX_STALE_SECONDS` | `300` | Secondary grace period since last good sync, from 15 to 3600 seconds. |
 

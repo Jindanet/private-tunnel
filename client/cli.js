@@ -7,7 +7,7 @@ const net = require('node:net');
 const crypto = require('node:crypto');
 const readline = require('node:readline/promises');
 const { Writable } = require('node:stream');
-const { parsePublicTcpPort } = require('../shared/protocol');
+const { parsePublicTcpPort, validServiceName } = require('../shared/protocol');
 const { normalizeServerWebSocketUrl, requireSecureServerWebSocketUrl } = require('./server-url');
 const { formatLocalTarget } = require('./local-forwarder');
 const TunnelUI = require('./ui');
@@ -77,11 +77,16 @@ function parseTarget(value) {
   return { localHost, localPort: Number(port) };
 }
 
-function tunnelProfile(type, target, domain = '', root = false, subdomain = '', publicPort) {
-  if (!['http', 'tcp'].includes(type)) throw new Error('Tunnel type must be http or tcp.');
+function tunnelProfile(type, target, domain = '', root = false, subdomain = '', publicPort, service) {
+  if (!['http', 'tcp', 'udp'].includes(type)) throw new Error('Tunnel type must be http, tcp or udp.');
+  if (type === 'udp' || service !== undefined) {
+    if (!validServiceName(service) || type === 'http' || domain || publicPort) {
+      throw new Error('Use tcp or udp with --service <name>. The gateway controls the public address.');
+    }
+  }
   if (root && type !== 'http') throw new Error('--root is only valid for HTTP tunnels.');
   if (subdomain && (type !== 'http' || root)) throw new Error('--subdomain requires HTTP subdomain mode.');
-  if (type === 'tcp' && target.includes('://')) throw new Error('TCP target must be a port or host:port.');
+  if (type !== 'http' && target.includes('://')) throw new Error(type.toUpperCase() + ' target must be a port or host:port.');
   const publishDomain = String(domain).trim().toLowerCase();
   if (publishDomain && (publishDomain.length > 253 || !publishDomain.split('.').every(
     (label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)
@@ -93,7 +98,7 @@ function tunnelProfile(type, target, domain = '', root = false, subdomain = '', 
   const fixedPort = parsePublicTcpPort(publicPort);
   if (fixedPort && type !== 'tcp') throw new Error('--public-port is only valid for TCP tunnels.');
   return { tunnelType: type, ...parseTarget(target), publishDomain, publishMode: root ? 'root' : 'subdomain', desiredSubdomain,
-    ...(fixedPort ? { publicPort: fixedPort } : {}) };
+    ...(service ? { service } : {}), ...(fixedPort ? { publicPort: fixedPort } : {}) };
 }
 
 function targetOf(profile) {
@@ -103,7 +108,7 @@ function targetOf(profile) {
 function savedTunnel(config) {
   const saved = config.lastTunnel;
   if (!saved) return null;
-  return tunnelProfile(saved.tunnelType, targetOf(saved), saved.publishDomain, saved.publishMode === 'root', saved.desiredSubdomain, saved.publicPort);
+  return tunnelProfile(saved.tunnelType, targetOf(saved), saved.publishDomain, saved.publishMode === 'root', saved.desiredSubdomain, saved.publicPort, saved.service);
 }
 
 function buildTunnelProfileClientId(baseClientId, profile) {
@@ -114,6 +119,7 @@ function buildTunnelProfileClientId(baseClientId, profile) {
     publishDomain: profile.publishDomain,
     publishMode: profile.publishMode,
     desiredSubdomain: profile.desiredSubdomain,
+    ...(profile.service ? { service:profile.service } : {}),
     ...(profile.publicPort ? { publicPort: profile.publicPort } : {}),
   });
   return `${baseClientId}:${crypto.createHash('sha256').update(key).digest('hex').slice(0, 16)}`;
@@ -130,7 +136,7 @@ function parseArgs(argv) {
     else if (arg === '--plain') options.plain = true;
     else if (arg === '--startup') options.startup = true;
     else if (arg === '--dry-run') options.dryRun = true;
-    else if (['--server', '--token', '--fallback-ip', '--domain', '--subdomain', '--public-port'].includes(arg)) {
+    else if (['--server', '--token', '--fallback-ip', '--domain', '--subdomain', '--public-port', '--service'].includes(arg)) {
       const value = argv[++i];
       if (!value || value.startsWith('-')) throw new Error(`${arg} requires a value.`);
       options[arg.slice(2)] = value;
@@ -191,15 +197,17 @@ async function configure(config, { full = true, prompt = new Prompt() } = {}) {
       let previous;
       try { previous = savedTunnel(config); } catch { /* Replace an invalid saved target in setup. */ }
       while (true) {
-        const type = (await prompt.ask('ประเภท / Type: 1 = HTTP, 2 = TCP', previous?.tunnelType || 'http')).toLowerCase();
-        const tunnelType = ({ '1': 'http', '2': 'tcp' })[type] || type;
-        if (!['http', 'tcp'].includes(tunnelType)) { console.error('Choose 1 / http or 2 / tcp.'); continue; }
+        const type = (await prompt.ask('ประเภท / Type: 1 = HTTP, 2 = TCP, 3 = UDP', previous?.tunnelType || 'http')).toLowerCase();
+        const tunnelType = ({ '1': 'http', '2': 'tcp', '3':'udp' })[type] || type;
+        if (!['http', 'tcp', 'udp'].includes(tunnelType)) { console.error('Choose HTTP, TCP or UDP.'); continue; }
         const fallback = previous?.tunnelType === tunnelType ? targetOf(previous) : tunnelType === 'tcp' ? '25565' : '3000';
         const target = await prompt.ask('พอร์ตหรือ host:port / Local target', fallback);
         try {
-          next.lastTunnel = tunnelProfile(tunnelType, target, previous?.publishDomain || '',
+          const service = tunnelType === 'udp' ? await prompt.ask('ชื่อบริการ / Service', previous?.service || '')
+            : tunnelType === previous?.tunnelType ? previous.service : undefined;
+          next.lastTunnel = tunnelProfile(tunnelType, target, service ? '' : previous?.publishDomain || '',
             tunnelType === 'http' && previous?.publishMode === 'root', tunnelType === 'http' ? previous?.desiredSubdomain : '',
-            tunnelType === 'tcp' ? previous?.publicPort : undefined);
+            tunnelType === 'tcp' ? previous?.publicPort : undefined, service);
           break;
         } catch (error) { console.error(error.message); }
       }
@@ -215,6 +223,10 @@ PrivateTunnel ${CLIENT_VERSION} · Termux / Node.js 22.12+
   ptunnel / ptn                  ชื่อคำสั่งเดียวกัน / Same commands and saved profile
   ptn http 80                    แชร์เว็บ / Share HTTP (after npm link)
   ptn tcp 3389                   แชร์ TCP / Share TCP
+  ptn tcp 8080 --service demo    พอร์ตคงที่ / Fixed TCP with standby publishers
+  ptn udp 25565 --service game   แชร์ UDP / Named UDP service
+  ptn share office 22            เปิดให้คู่เชื่อมต่อ / Publish to a private peer
+  ptn join office 2222           เชื่อมบริการส่วนตัว / Listen on local port 2222
   ptn                            เปิดรายการล่าสุด / Resume saved tunnel
 
   node ptunnel.js                 ตั้งค่าครั้งแรก แล้วเปิด tunnel / Setup and start
@@ -253,7 +265,8 @@ function startTunnel(config, profile, options) {
     routeCachePath: configPath() + '.route',
     clientId: buildTunnelProfileClientId(config.clientId, profile),
     onWaiting: (target, reason) => ui.setWaiting(target, reason),
-    onConnected: ({ url, tunnelType, usingFallback, tcpCheck, region }) => ui.setConnected(url, targetOf(profile), tunnelType, usingFallback, tcpCheck, region),
+    onConnected: ({ url, tunnelType, usingFallback, tcpCheck, region, publisherPriority }) =>
+      ui.setConnected(url, targetOf(profile), tunnelType, usingFallback, tcpCheck, region, profile.service, publisherPriority),
     onDisconnected: (info) => ui.setDisconnected(info?.message),
     onRequest: (info) => ui.addRequest(info),
     onError: (error) => {
@@ -284,6 +297,29 @@ function startTunnel(config, profile, options) {
   client.connect();
 }
 
+function startPeer({ serverUrl, token }, role, service, port) {
+  if (new URL(serverUrl).pathname === '/_private-tunnel/auto') throw new Error('Use the same gateway URL ending in /ws on both peers.');
+  const standalone = typeof __PTUNNEL_STANDALONE__ !== 'undefined' && __PTUNNEL_STANDALONE__;
+  const base = process.pkg ? path.dirname(process.execPath) : path.resolve(__dirname, standalone ? '.' : '..', 'dist');
+  const executable = path.join(base, process.platform === 'win32' ? 'ptunnel-peer.exe' : 'ptunnel-peer');
+  if (!fs.existsSync(executable)) throw new Error(`Install the optional peer helper at ${executable} or build it with npm run build:peer.`);
+  const child = require('node:child_process').spawn(executable, [], {
+    windowsHide: true, stdio: ['pipe', 'inherit', 'inherit'],
+  });
+  const stop = () => child.stdin.end();
+  process.once('SIGINT', stop);
+  process.once('SIGTERM', stop);
+  child.once('error', error => { console.error(error.message); process.exitCode = 1; });
+  child.once('close', code => {
+    process.removeListener('SIGINT', stop);
+    process.removeListener('SIGTERM', stop);
+    process.exitCode = code ?? 1;
+  });
+  child.stdin.on('error', () => child.kill());
+  // The secret never enters argv. EOF also stops the child if the CLI exits.
+  child.stdin.write(JSON.stringify({ serverUrl, token, role, service, port }) + '\n');
+}
+
 async function main(argv = process.argv.slice(2)) {
   if (argv[0] === 'startup' && argv[1] === 'run') {
     if (argv.length !== 4 || argv[2] !== '--profile' || !path.isAbsolute(argv[3])) throw new Error('Internal startup runner requires an absolute --profile path.');
@@ -298,7 +334,7 @@ async function main(argv = process.argv.slice(2)) {
   const startup = createStartupManager({ configPath: filename });
   const command = positional[0];
   if (options['fallback-ip'] && command !== 'init') throw new Error('Use init --fallback-ip <IP|off> to change the server route.');
-  const hasPublishOptions = Boolean(options.domain || options.root || options.subdomain || options['public-port']);
+  const hasPublishOptions = Boolean(options.domain || options.root || options.subdomain || options['public-port'] || options.service);
   if (command === 'startup') {
     if (options.server || options.token || hasPublishOptions || options.startup) throw new Error('Startup commands use saved profiles. Configure the server and target first.');
     const action = positional[1] || 'status';
@@ -378,18 +414,33 @@ async function main(argv = process.argv.slice(2)) {
     console.log('Settings saved. Run node ptunnel.js to start.');
     return;
   }
+  if (command === 'share' || command === 'join') {
+    const [, service, port] = positional;
+    if (hasPublishOptions || options.startup || positional.length !== 3 || !validServiceName(service)
+      || !/^[1-9]\d{0,4}$/.test(port) || Number(port) > 65535) {
+      throw new Error(`Use ptunnel ${command} <service> <local-port> (1–65535).`);
+    }
+    if (!config.serverUrl || !config.token) {
+      config = await configure(config, { full: false });
+      saveConfig(filename, config);
+    }
+    return startPeer(connection(config.serverUrl, config.token, config.fallbackIp), command, service, Number(port));
+  }
   let profile;
   if (!command) {
     if (hasPublishOptions) throw new Error('Specify a tunnel command with public address options, e.g. tcp 22 --public-port 30001.');
     if (!config.serverUrl || !config.token || !config.lastTunnel) config = await configure(config);
     profile = savedTunnel(config);
   } else {
-    const type = ['http', 'tcp'].includes(command) ? positional.shift() : 'http';
+    const type = ['http', 'tcp', 'udp'].includes(command) ? positional.shift() : 'http';
     if (positional.length !== 1) throw new Error('Specify one local target, e.g. http 3000 or tcp 25565.');
-    profile = tunnelProfile(type, positional[0], options.domain, options.root, options.subdomain, options['public-port']);
+    profile = tunnelProfile(type, positional[0], options.domain, options.root, options.subdomain, options['public-port'], options.service);
     if (!config.serverUrl || !config.token) config = await configure(config, { full: false });
   }
   const credentials = connection(config.serverUrl, config.token, config.fallbackIp);
+  if (profile.service && new URL(credentials.serverUrl).pathname === '/_private-tunnel/auto') {
+    throw new Error('Named services need the gateway URL ending in /ws.');
+  }
   Object.assign(config, credentials, { lastTunnel: profile });
   if (options.startup) {
     const serviceProfile = { ...credentials, ...profile, clientId: buildTunnelProfileClientId(config.clientId, profile) };

@@ -346,7 +346,7 @@ function serializeTunnel(tunnel, runtimeConfig) {
     tunnelType: tunnel.tunnelType,
     publicUrl,
     localPort: tunnel.localPort,
-    tcpPort: tunnel.tcpPort || null,
+    tcpPort: tunnel.tcpPort || (tunnel.tunnelType === 'tcp' && tunnel.service?.port) || null,
     clientId: tunnel.clientId || null,
     clientIp: tunnel.clientIp || null,
     hostname: tunnel.hostname || null,
@@ -802,9 +802,9 @@ function renderTunnels() {
   pageRows.forEach((item) => {
     const tr = create('tr');
     const hostTd = create('td');
-    const isTcp = item.tunnelType === 'tcp';
+    const isTcp = item.tunnelType === 'tcp' || item.tunnelType === 'udp';
     const host = item.publicHost || item.subdomain || '-';
-    hostTd.appendChild(create('span', 'badge', isTcp && item.publicUrl ? item.publicUrl : host));
+    hostTd.appendChild(create('span', 'badge', isTcp && item.publicUrl ? (item.tunnelType==='udp'?'UDP ':'')+item.publicUrl : host));
     if (!isTcp) {
       try {
         const linkUrl = new URL(item.publicUrl || '');

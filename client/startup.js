@@ -8,7 +8,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
 const { requireSecureServerWebSocketUrl } = require('./server-url');
-const { parsePublicTcpPort } = require('../shared/protocol');
+const { parsePublicTcpPort, validServiceName } = require('../shared/protocol');
 // A CLI launched from PowerShell 7 can inherit its incompatible module path.
 // These helpers deliberately use Windows PowerShell's own built-in modules.
 const WINDOWS_POWERSHELL_INIT = "$env:PSModulePath = $PSHOME + '\\Modules'; ";
@@ -47,7 +47,11 @@ function execute(command, args, { interactive = false, env = process.env } = {})
 function validateProfile(profile) {
   const serverUrl = requireSecureServerWebSocketUrl(profile.serverUrl, profile.fallbackIp);
   if (new URL(serverUrl).search || !/^[\x21-\x7e]{32,4096}$/.test(profile.token || '')) throw new Error('Save a valid server address and access key before enabling startup.');
-  if (!['http', 'tcp'].includes(profile.tunnelType) || !Number.isInteger(profile.localPort) || profile.localPort < 1 || profile.localPort > 65535) throw new Error('Save a valid HTTP/TCP target before enabling startup.');
+  if (!['http', 'tcp', 'udp'].includes(profile.tunnelType) || !Number.isInteger(profile.localPort) || profile.localPort < 1 || profile.localPort > 65535) throw new Error('Save a valid tunnel target before enabling startup.');
+  if ((profile.service !== undefined || profile.tunnelType === 'udp') && (!validServiceName(profile.service)
+    || profile.tunnelType === 'http' || profile.publicPort || profile.publishDomain || new URL(serverUrl).pathname === '/_private-tunnel/auto')) {
+    throw new Error('Use a named TCP or UDP service on a single gateway.');
+  }
   if (typeof profile.clientId !== 'string' || !profile.clientId || profile.clientId.length > 190) throw new Error('A saved client identity is required.');
   const localHost = String(profile.localHost || 'localhost');
   if (/[\x00-\x20\x7f]/.test(localHost) || localHost.length > 253) throw new Error('Invalid local host.');
@@ -56,7 +60,7 @@ function validateProfile(profile) {
   return { serverUrl, token: profile.token, fallbackIp: profile.fallbackIp, clientId: profile.clientId, tunnelType: profile.tunnelType,
     localHost, localPort: profile.localPort, publishDomain: String(profile.publishDomain || ''),
     publishMode: profile.publishMode === 'root' ? 'root' : 'subdomain', desiredSubdomain: String(profile.desiredSubdomain || ''),
-    ...(publicPort ? { publicPort } : {}) };
+    ...(profile.service ? { service:profile.service } : {}), ...(publicPort ? { publicPort } : {}) };
 }
 
 function createStartupManager({ configPath, channel = 'cli', platform = process.platform, env = process.env,

@@ -61,6 +61,7 @@ var require_protocol = __commonJS({
   "shared/protocol.js"(exports2, module2) {
     var crypto = require("node:crypto"), PROTOCOL_VERSION = 1, MSG = {
       TUNNEL_OPEN: "tunnel:open",
+      SERVICE_OPEN: "service:open",
       TUNNEL_CHECK: "tunnel:check",
       TUNNEL_CHECK_RESULT: "tunnel:check-result",
       TUNNEL_ASSIGNED: "tunnel:assigned",
@@ -75,7 +76,11 @@ var require_protocol = __commonJS({
       TCP_CLOSE: "tcp:close",
       PING: "ping",
       PONG: "pong"
-    }, FRAME_REQUEST_BODY = 1, FRAME_RESPONSE_BODY = 2, FRAME_TCP_DATA = 3, MAX_BUFFERED_BYTES = 8 * 1024 * 1024;
+    };
+    function validServiceName(name) {
+      return typeof name == "string" && /^[a-z0-9][a-z0-9-]{0,47}$/.test(name);
+    }
+    var FRAME_REQUEST_BODY = 1, FRAME_RESPONSE_BODY = 2, FRAME_TCP_DATA = 3, MAX_BUFFERED_BYTES = 8 * 1024 * 1024;
     function parsePublicTcpPort(value) {
       if (value == null || value === "") return null;
       let text = ["string", "number"].includes(typeof value) ? String(value) : "", port = Number(text);
@@ -131,6 +136,7 @@ var require_protocol = __commonJS({
       return !destination || destination.destroyed ? !1 : (destination.writableLength || 0) + chunk.length > MAX_BUFFERED_BYTES ? (destination.destroy(), !1) : (destination.write(chunk), !0);
     }
     module2.exports = {
+      validServiceName,
       parsePublicTcpPort,
       PROTOCOL_VERSION,
       MSG,
@@ -270,7 +276,7 @@ var require_ui = __commonJS({
         lifecycle = process,
         env = process.env
       } = {}) {
-        this.output = output, this.lifecycle = lifecycle, this.interactive = !!(output.isTTY && !plain && env.TERM !== "dumb"), this.color = !!(output.isTTY && !plain && !Object.hasOwn(env, "NO_COLOR") && env.TERM !== "dumb"), this.localTarget = clean(localTarget), this.tunnelType = tunnelType === "tcp" ? "tcp" : "http", this.status = "connecting", this.url = "", this.error = "", this.hint = "", this.requests = [], this.totalConnections = 0, this.lastLineCount = 0, this.cursorHidden = !1, this.stopped = !1, this.onExit = () => this.restoreCursor(), this.onResize = () => {
+        this.output = output, this.lifecycle = lifecycle, this.interactive = !!(output.isTTY && !plain && env.TERM !== "dumb"), this.color = !!(output.isTTY && !plain && !Object.hasOwn(env, "NO_COLOR") && env.TERM !== "dumb"), this.localTarget = clean(localTarget), this.tunnelType = ["tcp", "udp"].includes(tunnelType) ? tunnelType : "http", this.status = "connecting", this.url = "", this.error = "", this.hint = "", this.requests = [], this.totalConnections = 0, this.lastLineCount = 0, this.cursorHidden = !1, this.stopped = !1, this.onExit = () => this.restoreCursor(), this.onResize = () => {
           this.lastLineCount = 0, this.restoreCursor(), this.update(() => this.snapshot());
         };
       }
@@ -299,7 +305,7 @@ var require_ui = __commonJS({
       frame() {
         let columns = this.columns - 1, separator = this.paint("─".repeat(columns), 37), lines = [this.paint("  Private Tunnel", "1;36") + this.paint("   (Ctrl+C to quit)", 37), separator, ""], color = this.status === "online" ? 32 : this.status === "stopped" ? 37 : 33;
         if (lines.push(`  Status:       ${this.paint((this.status === "online" ? "● " : "○ ") + this.status, color)}`), this.url) {
-          let label = this.status === "stopped" ? "Last address:" : "Forwarding:  ", type = this.tunnelType === "tcp" ? "[TCP] " : "", forwarding = `  ${label} ${type}${this.url} → ${this.localTarget}`;
+          let label = this.status === "stopped" ? "Last address:" : "Forwarding:  ", type = this.tunnelType === "http" ? "" : "[" + this.tunnelType.toUpperCase() + "] ", forwarding = `  ${label} ${type}${this.url} → ${this.localTarget}`;
           width(forwarding) <= columns ? lines.push(`  ${label} ${this.paint(type + this.url, 32)} → ${this.localTarget}`) : (lines.push(`  ${label} ${this.tunnelType.toUpperCase()}`), lines.push(this.paint(this.url, 32)), lines.push(fit(`  Local:        ${this.localTarget}`, columns)));
         } else lines.push(fit(`  Forwarding:   ${this.status === "stopped" ? "stopped" : this.status + "..."} → ${this.localTarget}`, columns));
         lines.push(`  Connections:  ${this.totalConnections}`), this.error && lines.push(this.paint(fit(`  Error: ${this.error}`, columns), 31)), this.hint && lines.push(this.paint(fit(`  ${this.hint}`, columns), 33));
@@ -333,8 +339,9 @@ var require_ui = __commonJS({
       static tcpCheckText(result) {
         return result === "passed" ? "TCP reachable from this network · ทดสอบจากเครือข่ายนี้ผ่าน" : result === "failed" ? "TCP check failed · ตรวจพอร์ตสาธารณะ ไฟร์วอลล์ และเส้นทางเครือข่าย" : "TCP reachability not checked · ยังไม่ได้ตรวจจากภายนอก";
       }
-      setConnected(url, localTarget, tunnelType, usingFallback = !1, tcpCheck, region) {
-        this.stopped || (this.status = "online", this.url = clean(url), this.localTarget = clean(localTarget), this.tunnelType = tunnelType === "tcp" ? "tcp" : "http", this.error = "", this.hint = [
+      setConnected(url, localTarget, tunnelType, usingFallback = !1, tcpCheck, region, service, priority) {
+        this.stopped || (this.status = "online", this.url = clean(url), this.localTarget = clean(localTarget), this.tunnelType = ["tcp", "udp"].includes(tunnelType) ? tunnelType : "http", this.error = "", this.hint = [
+          service && `${clean(service)} · publisher priority ${Number(priority) || 1}`,
           region && `${region.name} · ${region.ms} ms`,
           usingFallback && "Using fallback route",
           this.tunnelType === "tcp" && _TunnelUI.tcpCheckText(tcpCheck)
@@ -386,7 +393,7 @@ var require_ui = __commonJS({
 var require_startup = __commonJS({
   "client/startup.js"(exports2, module2) {
     "use strict";
-    var fs = require("node:fs"), os = require("node:os"), path = require("node:path"), crypto = require("node:crypto"), { spawn } = require("node:child_process"), { requireSecureServerWebSocketUrl } = require_server_url(), { parsePublicTcpPort } = require_protocol(), WINDOWS_POWERSHELL_INIT = "$env:PSModulePath = $PSHOME + '\\Modules'; ", sh = (value) => "'" + String(value).replace(/'/g, "'\\''") + "'", ps = (value) => "'" + String(value).replace(/'/g, "''") + "'", xml = (value) => String(value).replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&apos;" })[char]), unit = (value) => '"' + String(value).replace(/%/g, "%%").replace(/\$/g, "$$").replace(/\\/g, "\\\\").replace(/"/g, '\\"') + '"';
+    var fs = require("node:fs"), os = require("node:os"), path = require("node:path"), crypto = require("node:crypto"), { spawn } = require("node:child_process"), { requireSecureServerWebSocketUrl } = require_server_url(), { parsePublicTcpPort, validServiceName } = require_protocol(), WINDOWS_POWERSHELL_INIT = "$env:PSModulePath = $PSHOME + '\\Modules'; ", sh = (value) => "'" + String(value).replace(/'/g, "'\\''") + "'", ps = (value) => "'" + String(value).replace(/'/g, "''") + "'", xml = (value) => String(value).replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&apos;" })[char]), unit = (value) => '"' + String(value).replace(/%/g, "%%").replace(/\$/g, "$$").replace(/\\/g, "\\\\").replace(/"/g, '\\"') + '"';
     function writePrivate(filename, data) {
       fs.mkdirSync(path.dirname(filename), { recursive: !0, mode: 448 });
       let temporary = `${filename}.${crypto.randomUUID()}.tmp`;
@@ -421,7 +428,9 @@ var require_startup = __commonJS({
     function validateProfile(profile) {
       let serverUrl = requireSecureServerWebSocketUrl(profile.serverUrl, profile.fallbackIp);
       if (new URL(serverUrl).search || !/^[\x21-\x7e]{32,4096}$/.test(profile.token || "")) throw new Error("Save a valid server address and access key before enabling startup.");
-      if (!["http", "tcp"].includes(profile.tunnelType) || !Number.isInteger(profile.localPort) || profile.localPort < 1 || profile.localPort > 65535) throw new Error("Save a valid HTTP/TCP target before enabling startup.");
+      if (!["http", "tcp", "udp"].includes(profile.tunnelType) || !Number.isInteger(profile.localPort) || profile.localPort < 1 || profile.localPort > 65535) throw new Error("Save a valid tunnel target before enabling startup.");
+      if ((profile.service !== void 0 || profile.tunnelType === "udp") && (!validServiceName(profile.service) || profile.tunnelType === "http" || profile.publicPort || profile.publishDomain || new URL(serverUrl).pathname === "/_private-tunnel/auto"))
+        throw new Error("Use a named TCP or UDP service on a single gateway.");
       if (typeof profile.clientId != "string" || !profile.clientId || profile.clientId.length > 190) throw new Error("A saved client identity is required.");
       let localHost = String(profile.localHost || "localhost");
       if (/[\x00-\x20\x7f]/.test(localHost) || localHost.length > 253) throw new Error("Invalid local host.");
@@ -438,6 +447,7 @@ var require_startup = __commonJS({
         publishDomain: String(profile.publishDomain || ""),
         publishMode: profile.publishMode === "root" ? "root" : "subdomain",
         desiredSubdomain: String(profile.desiredSubdomain || ""),
+        ...profile.service ? { service: profile.service } : {},
         ...publicPort ? { publicPort } : {}
       };
     }
@@ -788,9 +798,11 @@ var require_package = __commonJS({
         pretest: "node node_modules/electron/install.js",
         test: "node --test",
         setup: "node scripts/setup.js",
+        "service:add": "node scripts/add-service.js",
         server: "node server/index.js",
         client: "node client/bin/ptunnel.js",
         "build:termux": "node scripts/build-termux-client.js",
+        "build:peer": "node scripts/build-peer.js",
         "check:termux": "node scripts/build-termux-client.js --check",
         app: "electron .",
         build: "npm run build:win && npm run build:linux && npm run build:macos",
@@ -846,6 +858,8 @@ var require_package = __commonJS({
         files: [
           "app/**/*",
           "client/tunnel-client.js",
+          "client/udp.js",
+          "shared/datagram.js",
           "client/local-forwarder.js",
           "client/server-url.js",
           "client/server-route.js",
@@ -3691,9 +3705,9 @@ var require_server_route = __commonJS({
             res.resume();
             let name = res.headers["x-ptunnel-region"];
             if (res.statusCode !== 204 || res.headers["cf-ray"] || typeof name != "string" || name.length > 253 || !/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(name) || publishDomain && name !== publishDomain) return reject(res.statusCode);
-            let priority = Number(res.headers["x-ptunnel-priority"] || 0);
-            if (![0, 1, 2].includes(priority)) return reject(503);
-            let result = { address, family, name, ms: Math.round(performance.now() - started) }, delay = priority * 400 + (address === avoid?.address ? 1200 : 0);
+            let priority = Number(res.headers["x-ptunnel-priority"] || 0), load = Number(res.headers["x-ptunnel-load"] || 0);
+            if (![0, 1, 2].includes(priority) || !Number.isInteger(load) || load < 0 || load > 100) return reject(503);
+            let result = { address, family, name, ms: Math.round(performance.now() - started) }, delay = priority * 400 + load * 2.5 + (address === avoid?.address ? 1200 : 0);
             if (!delay) return resolve(result);
             let timer = setTimeout(resolve, delay, result);
             controller.signal.addEventListener("abort", () => {
@@ -3781,6 +3795,77 @@ var require_server_route = __commonJS({
   }
 });
 
+// shared/datagram.js
+var require_datagram = __commonJS({
+  "shared/datagram.js"(exports2, module2) {
+    "use strict";
+    var { uuidToBytes, bytesToUuid } = require_protocol(), MAX_PACKET = 1400;
+    function sendPacket(ws, id, data) {
+      if (ws.readyState !== ws.OPEN || data.length > MAX_PACKET || ws.bufferedAmount > 256 * 1024) return !1;
+      try {
+        return ws.send(Buffer.concat([uuidToBytes(id), data]), { compress: !1 }, (err) => {
+          err && ws.terminate();
+        }), !0;
+      } catch {
+        return !1;
+      }
+    }
+    function receivePacket(data, receive) {
+      Buffer.isBuffer(data) && data.length >= 16 && data.length <= MAX_PACKET + 16 && receive(bytesToUuid(data.subarray(0, 16)), data.subarray(16));
+    }
+    function packetBudget() {
+      let tokens = 256, last = performance.now();
+      return () => {
+        let now = performance.now();
+        return tokens = Math.min(256, tokens + (now - last) * 2), last = now, tokens < 1 ? !1 : (tokens--, !0);
+      };
+    }
+    module2.exports = { sendPacket, receivePacket, packetBudget, MAX_PACKET };
+  }
+});
+
+// client/udp.js
+var require_udp = __commonJS({
+  "client/udp.js"(exports2, module2) {
+    "use strict";
+    var dgram = require("node:dgram"), { isIPv6 } = require("node:net"), { sendPacket, receivePacket, packetBudget } = require_datagram();
+    function localDatagrams(ws, host, port) {
+      let flows = /* @__PURE__ */ new Map(), receive = packetBudget(), send = packetBudget();
+      ws.once("close", () => {
+        for (let flow of flows.values()) flow.close();
+      });
+      function forward(id, packet) {
+        let flow = flows.get(id);
+        if (!flow) {
+          if (flows.size >= 128) return;
+          let socket = dgram.createSocket(isIPv6(host) ? "udp6" : "udp4"), close = () => {
+            if (flows.delete(id)) {
+              clearTimeout(flow.timer);
+              try {
+                socket.close();
+              } catch {
+              }
+            }
+          };
+          flow = { socket, close, timer: setTimeout(close, 3e4), pending: [] }, flow.timer.unref(), flows.set(id, flow), socket.on("error", close), socket.on("message", (data) => {
+            flows.get(id) === flow && send() && sendPacket(ws, id, data);
+          }), socket.connect(port, host === "localhost" ? "127.0.0.1" : host, () => {
+            if (flows.get(id) === flow) {
+              for (let data of flow.pending) socket.send(data);
+              flow.pending = null;
+            }
+          });
+        }
+        flow.timer.refresh(), flow.pending ? flow.pending.length < 8 && flow.pending.push(packet) : flow.socket.getSendQueueSize() < 64 * 1024 && flow.socket.send(packet);
+      }
+      return (data) => {
+        receive() && receivePacket(data, forward);
+      };
+    }
+    module2.exports = { localDatagrams };
+  }
+});
+
 // client/tunnel-client.js
 var require_tunnel_client = __commonJS({
   "client/tunnel-client.js"(exports2, module2) {
@@ -3804,7 +3889,7 @@ var require_tunnel_client = __commonJS({
       cancelStream
     } = require_tunnel_v4(), { createForwardRequest, formatLocalTarget } = require_local_forwarder(), { requireSecureServerWebSocketUrl } = require_server_url(), { watchServerRoute, createRouteCache, lookupWithCache, isPublicPeer, createRegionRoute } = require_server_route(), TunnelClient = class {
       constructor(options) {
-        this.serverUrl = requireSecureServerWebSocketUrl(options.serverUrl, options.fallbackIp), this.fallbackIp = options.fallbackIp, this.fallbackIp || (this.routeCache = createRouteCache(new URL(this.serverUrl), options.routeCachePath)), this.useFallback = !1, this.token = options.token || null, this.localHost = options.localHost || "localhost", this.localPort = options.localPort, this.publicPort = options.publicPort, this.clientId = options.clientId || null, this.tunnelType = options.tunnelType || "http", this.publishDomain = options.publishDomain || "", this.publishMode = options.publishMode === "root" ? "root" : "subdomain", this.desiredSubdomain = String(options.desiredSubdomain || "").trim().toLowerCase(), this.dataTransportVersions = Array.isArray(options.dataTransportVersions) ? options.dataTransportVersions.filter((value) => value === 1 || value === DATA_TRANSPORT_VERSION) : [DATA_TRANSPORT_VERSION, 1], this.dataTransportVersion = 1, this.tcpResetAck = options.tcpResetAck !== !1, this.dataTransportSelected = !1, this.ws = null, this.subdomain = null, this.url = null, this.connected = !1, this.reconnectAttempts = 0, this.maxReconnectDelay = 3e4, this.shouldReconnect = !0, this.reconnectTimer = null, this.serverSilenceTimer = null, this.onConnected = options.onConnected || (() => {
+        this.serverUrl = requireSecureServerWebSocketUrl(options.serverUrl, options.fallbackIp), this.fallbackIp = options.fallbackIp, this.fallbackIp || (this.routeCache = createRouteCache(new URL(this.serverUrl), options.routeCachePath)), this.useFallback = !1, this.token = options.token || null, this.localHost = options.localHost || "localhost", this.localPort = options.localPort, this.publicPort = options.publicPort, this.clientId = options.clientId || null, this.tunnelType = options.tunnelType || "http", this.service = options.service, this.publishDomain = options.publishDomain || "", this.publishMode = options.publishMode === "root" ? "root" : "subdomain", this.desiredSubdomain = String(options.desiredSubdomain || "").trim().toLowerCase(), this.dataTransportVersions = Array.isArray(options.dataTransportVersions) ? options.dataTransportVersions.filter((value) => value === 1 || value === DATA_TRANSPORT_VERSION) : [DATA_TRANSPORT_VERSION, 1], this.dataTransportVersion = 1, this.tcpResetAck = options.tcpResetAck !== !1, this.dataTransportSelected = !1, this.ws = null, this.subdomain = null, this.url = null, this.connected = !1, this.reconnectAttempts = 0, this.maxReconnectDelay = 3e4, this.shouldReconnect = !0, this.reconnectTimer = null, this.serverSilenceTimer = null, this.onConnected = options.onConnected || (() => {
         }), this.onDisconnected = options.onDisconnected || (() => {
         }), this.onRequest = options.onRequest || (() => {
         }), this.onError = options.onError || (() => {
@@ -3813,7 +3898,7 @@ var require_tunnel_client = __commonJS({
       }
       connect() {
         if (!this.shouldReconnect || this.localCheck || this.ws && (this.ws.readyState === WebSocket.CONNECTING || this.ws.readyState === WebSocket.OPEN)) return;
-        if (clearTimeout(this.reconnectTimer), this.reconnectTimer = null, !this.onWaiting) return this._connectServer();
+        if (clearTimeout(this.reconnectTimer), this.reconnectTimer = null, !this.onWaiting || this.tunnelType === "udp") return this._connectServer();
         let socket = this.localCheck = net.createConnection({ host: this.localHost, port: this.localPort }), finish = (error) => {
           if (this.localCheck === socket && (this.localCheck = null, socket.destroy(), !!this.shouldReconnect)) {
             if (!error) {
@@ -3872,7 +3957,8 @@ var require_tunnel_client = __commonJS({
           stop && ws.once("close", stop);
         }), this.ws.on("open", () => {
           this.ws === ws && sendControl(this.ws, {
-            type: MSG.TUNNEL_OPEN,
+            type: this.service ? MSG.SERVICE_OPEN : MSG.TUNNEL_OPEN,
+            ...this.service ? { service: this.service } : {},
             protocolVersion: PROTOCOL_VERSION,
             dataTransportVersions: this.dataTransportVersions,
             tcpResetAck: this.tcpResetAck,
@@ -3889,9 +3975,13 @@ var require_tunnel_client = __commonJS({
           });
         }), this.ws.on("message", (data, isBinary) => {
           if (!(this.ws !== ws || ws.readyState !== ws.OPEN))
-            if (this.dataTransportSelected && this._watchServer(ws), isBinary)
+            if (this.dataTransportSelected && this._watchServer(ws), isBinary) {
+              if (this.tunnelType === "udp") {
+                ws.datagrams?.(data);
+                return;
+              }
               this.dataTransportSelected && this._handleBinaryFrame(data);
-            else
+            } else
               try {
                 let msg = JSON.parse(data.toString());
                 this._handleControlMessage(msg);
@@ -3916,8 +4006,8 @@ var require_tunnel_client = __commonJS({
         });
       }
       _handleControlMessage(msg) {
-        if (!(!msg || typeof msg != "object" || Array.isArray(msg))) {
-          if (msg.type === MSG.TCP_PROBE) {
+        if (!(!msg || typeof msg != "object" || Array.isArray(msg)) && !(this.tunnelType === "udp" && ![MSG.TUNNEL_ASSIGNED, MSG.TUNNEL_ERROR, MSG.PING].includes(msg.type))) {
+          if (this.service && msg.type === MSG.TUNNEL_ASSIGNED && (msg.service !== this.service || msg.tunnelType !== this.tunnelType || msg.dataTransportVersion !== DATA_TRANSPORT_VERSION) && (msg = { type: MSG.TUNNEL_ERROR, message: "Gateway did not confirm the requested service." }), msg.type === MSG.TCP_PROBE) {
             let ws = this.ws, port = msg.tcpPort;
             if (this.dataTransportSelected || ws.probe || !ws.probeHost || msg.publicHost !== ws.probeHost || !Number.isInteger(port) || port < 30001 || port > 4e4 || this.publicPort && port !== this.publicPort) return;
             ws.probePort = port;
@@ -3948,13 +4038,14 @@ var require_tunnel_client = __commonJS({
             if (receiveControl(this.ws, msg))
               switch (msg.type) {
                 case MSG.TUNNEL_ASSIGNED:
-                  clearTimeout(this.ws.setupTimer), this.ws.probe?.destroy(), this.ws.directPeer && !this.ws.cachedRoute ? this.routeCache?.remember(this.ws.directPeer) : this.ws.directPeer || this.routeCache?.clear(), this.connected = !0, this.failedRegion = null, this._watchServer(this.ws), this.reconnectAttempts = 0, this.subdomain = msg.subdomain, this.url = msg.url, this.onConnected({
+                  this.tunnelType === "udp" && !this.ws.datagrams && (this.ws.datagrams = require_udp().localDatagrams(this.ws, this.localHost, this.localPort)), clearTimeout(this.ws.setupTimer), this.ws.probe?.destroy(), this.ws.directPeer && !this.ws.cachedRoute ? this.routeCache?.remember(this.ws.directPeer) : this.ws.directPeer || this.routeCache?.clear(), this.connected = !0, this.failedRegion = null, this._watchServer(this.ws), this.reconnectAttempts = 0, this.subdomain = msg.subdomain, this.url = msg.url, this.onConnected({
                     subdomain: msg.subdomain,
                     publicHost: msg.publicHost || "",
                     publishDomain: msg.publishDomain || this.publishDomain || "",
                     publishMode: msg.publishMode || this.publishMode,
                     url: msg.url,
                     tunnelType: msg.tunnelType,
+                    ...this.service && { service: this.service, publisherPriority: msg.publisherPriority },
                     usingFallback: this.useFallback || !!this.ws.cachedRoute,
                     region: this.ws.region,
                     tcpCheck: this.ws.probe && msg.tcpPort === this.ws.probePort && msg.publicHost === this.ws.probeHost ? msg.tcpProbeSeen === !0 && this.ws.probeConnected ? "passed" : "failed" : "unchecked",
@@ -3963,8 +4054,8 @@ var require_tunnel_client = __commonJS({
                   });
                   break;
                 case MSG.TUNNEL_ERROR:
-                  if (msg.code === "ETUNNELBUSY" && this.tunnelType === "tcp" && this.url && !this.dataTransportSelected && this.reconnectAttempts > 0 && this.reconnectAttempts <= 10) {
-                    this.ws.retrySameRoute = !0, this.ws.tunnelFailure = "Waiting for the previous TCP listener to close.", this.ws.terminate();
+                  if (msg.code === "ETUNNELBUSY" && (this.tunnelType === "tcp" || this.service) && this.url && !this.dataTransportSelected && this.reconnectAttempts > 0 && this.reconnectAttempts <= 10) {
+                    this.ws.retrySameRoute = !0, this.ws.tunnelFailure = this.service ? "Waiting for the previous publisher to disconnect." : "Waiting for the previous TCP listener to close.", this.ws.terminate();
                     break;
                   }
                   this.shouldReconnect = !1, this.ws && this.ws.readyState === this.ws.OPEN && this.ws.close(), this.onError(Object.assign(new Error(msg.message || "Tunnel setup failed"), { code: "ETUNNELSETUP" }));
@@ -4279,7 +4370,7 @@ var require_startup_runner = __commonJS({
 var require_cli = __commonJS({
   "client/cli.js"(exports2, module2) {
     "use strict";
-    var fs = require("node:fs"), path = require("node:path"), os = require("node:os"), net = require("node:net"), crypto = require("node:crypto"), readline = require("node:readline/promises"), { Writable } = require("node:stream"), { parsePublicTcpPort } = require_protocol(), { normalizeServerWebSocketUrl, requireSecureServerWebSocketUrl } = require_server_url(), { formatLocalTarget } = require_local_forwarder(), TunnelUI = require_ui(), { createStartupManager } = require_startup(), CLIENT_VERSION = require_package().version;
+    var fs = require("node:fs"), path = require("node:path"), os = require("node:os"), net = require("node:net"), crypto = require("node:crypto"), readline = require("node:readline/promises"), { Writable } = require("node:stream"), { parsePublicTcpPort, validServiceName } = require_protocol(), { normalizeServerWebSocketUrl, requireSecureServerWebSocketUrl } = require_server_url(), { formatLocalTarget } = require_local_forwarder(), TunnelUI = require_ui(), { createStartupManager } = require_startup(), CLIENT_VERSION = require_package().version;
     function configPath() {
       return path.resolve(process.env.PTUNNEL_CONFIG_PATH || path.join(os.homedir(), ".ptunnel"));
     }
@@ -4337,11 +4428,13 @@ var require_cli = __commonJS({
         throw new Error("Port must be a whole number from 1 to 65535.");
       return { localHost, localPort: Number(port) };
     }
-    function tunnelProfile(type, target, domain = "", root = !1, subdomain = "", publicPort) {
-      if (!["http", "tcp"].includes(type)) throw new Error("Tunnel type must be http or tcp.");
+    function tunnelProfile(type, target, domain = "", root = !1, subdomain = "", publicPort, service) {
+      if (!["http", "tcp", "udp"].includes(type)) throw new Error("Tunnel type must be http, tcp or udp.");
+      if ((type === "udp" || service !== void 0) && (!validServiceName(service) || type === "http" || domain || publicPort))
+        throw new Error("Use tcp or udp with --service <name>. The gateway controls the public address.");
       if (root && type !== "http") throw new Error("--root is only valid for HTTP tunnels.");
       if (subdomain && (type !== "http" || root)) throw new Error("--subdomain requires HTTP subdomain mode.");
-      if (type === "tcp" && target.includes("://")) throw new Error("TCP target must be a port or host:port.");
+      if (type !== "http" && target.includes("://")) throw new Error(type.toUpperCase() + " target must be a port or host:port.");
       let publishDomain = String(domain).trim().toLowerCase();
       if (publishDomain && (publishDomain.length > 253 || !publishDomain.split(".").every(
         (label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)
@@ -4357,6 +4450,7 @@ var require_cli = __commonJS({
         publishDomain,
         publishMode: root ? "root" : "subdomain",
         desiredSubdomain,
+        ...service ? { service } : {},
         ...fixedPort ? { publicPort: fixedPort } : {}
       };
     }
@@ -4365,7 +4459,7 @@ var require_cli = __commonJS({
     }
     function savedTunnel(config) {
       let saved = config.lastTunnel;
-      return saved ? tunnelProfile(saved.tunnelType, targetOf(saved), saved.publishDomain, saved.publishMode === "root", saved.desiredSubdomain, saved.publicPort) : null;
+      return saved ? tunnelProfile(saved.tunnelType, targetOf(saved), saved.publishDomain, saved.publishMode === "root", saved.desiredSubdomain, saved.publicPort, saved.service) : null;
     }
     function buildTunnelProfileClientId(baseClientId, profile) {
       let key = JSON.stringify({
@@ -4375,6 +4469,7 @@ var require_cli = __commonJS({
         publishDomain: profile.publishDomain,
         publishMode: profile.publishMode,
         desiredSubdomain: profile.desiredSubdomain,
+        ...profile.service ? { service: profile.service } : {},
         ...profile.publicPort ? { publicPort: profile.publicPort } : {}
       });
       return `${baseClientId}:${crypto.createHash("sha256").update(key).digest("hex").slice(0, 16)}`;
@@ -4389,7 +4484,7 @@ var require_cli = __commonJS({
         else if (arg === "--plain") options.plain = !0;
         else if (arg === "--startup") options.startup = !0;
         else if (arg === "--dry-run") options.dryRun = !0;
-        else if (["--server", "--token", "--fallback-ip", "--domain", "--subdomain", "--public-port"].includes(arg)) {
+        else if (["--server", "--token", "--fallback-ip", "--domain", "--subdomain", "--public-port", "--service"].includes(arg)) {
           let value = argv[++i];
           if (!value || value.startsWith("-")) throw new Error(`${arg} requires a value.`);
           options[arg.slice(2)] = value;
@@ -4442,20 +4537,22 @@ PrivateTunnel · ตั้งค่าครั้งแรก / Setup`), consol
           } catch {
           }
           for (; ; ) {
-            let type = (await prompt.ask("ประเภท / Type: 1 = HTTP, 2 = TCP", previous?.tunnelType || "http")).toLowerCase(), tunnelType = { 1: "http", 2: "tcp" }[type] || type;
-            if (!["http", "tcp"].includes(tunnelType)) {
-              console.error("Choose 1 / http or 2 / tcp.");
+            let type = (await prompt.ask("ประเภท / Type: 1 = HTTP, 2 = TCP, 3 = UDP", previous?.tunnelType || "http")).toLowerCase(), tunnelType = { 1: "http", 2: "tcp", 3: "udp" }[type] || type;
+            if (!["http", "tcp", "udp"].includes(tunnelType)) {
+              console.error("Choose HTTP, TCP or UDP.");
               continue;
             }
             let fallback = previous?.tunnelType === tunnelType ? targetOf(previous) : tunnelType === "tcp" ? "25565" : "3000", target = await prompt.ask("พอร์ตหรือ host:port / Local target", fallback);
             try {
+              let service = tunnelType === "udp" ? await prompt.ask("ชื่อบริการ / Service", previous?.service || "") : tunnelType === previous?.tunnelType ? previous.service : void 0;
               next.lastTunnel = tunnelProfile(
                 tunnelType,
                 target,
-                previous?.publishDomain || "",
+                service ? "" : previous?.publishDomain || "",
                 tunnelType === "http" && previous?.publishMode === "root",
                 tunnelType === "http" ? previous?.desiredSubdomain : "",
-                tunnelType === "tcp" ? previous?.publicPort : void 0
+                tunnelType === "tcp" ? previous?.publicPort : void 0,
+                service
               );
               break;
             } catch (error) {
@@ -4475,6 +4572,10 @@ PrivateTunnel ${CLIENT_VERSION} · Termux / Node.js 22.12+
   ptunnel / ptn                  ชื่อคำสั่งเดียวกัน / Same commands and saved profile
   ptn http 80                    แชร์เว็บ / Share HTTP (after npm link)
   ptn tcp 3389                   แชร์ TCP / Share TCP
+  ptn tcp 8080 --service demo    พอร์ตคงที่ / Fixed TCP with standby publishers
+  ptn udp 25565 --service game   แชร์ UDP / Named UDP service
+  ptn share office 22            เปิดให้คู่เชื่อมต่อ / Publish to a private peer
+  ptn join office 2222           เชื่อมบริการส่วนตัว / Listen on local port 2222
   ptn                            เปิดรายการล่าสุด / Resume saved tunnel
 
   node ptunnel.js                 ตั้งค่าครั้งแรก แล้วเปิด tunnel / Setup and start
@@ -4510,7 +4611,7 @@ PrivateTunnel ${CLIENT_VERSION} · Termux / Node.js 22.12+
         routeCachePath: configPath() + ".route",
         clientId: buildTunnelProfileClientId(config.clientId, profile),
         onWaiting: (target, reason) => ui.setWaiting(target, reason),
-        onConnected: ({ url, tunnelType, usingFallback, tcpCheck, region }) => ui.setConnected(url, targetOf(profile), tunnelType, usingFallback, tcpCheck, region),
+        onConnected: ({ url, tunnelType, usingFallback, tcpCheck, region, publisherPriority }) => ui.setConnected(url, targetOf(profile), tunnelType, usingFallback, tcpCheck, region, profile.service, publisherPriority),
         onDisconnected: (info) => ui.setDisconnected(info?.message),
         onRequest: (info) => ui.addRequest(info),
         onError: (error) => {
@@ -4525,6 +4626,21 @@ PrivateTunnel ${CLIENT_VERSION} · Termux / Node.js 22.12+
       }
       let interrupt = () => stop(0);
       process.once("SIGINT", interrupt), process.once("SIGTERM", interrupt), ui.init(), client.connect();
+    }
+    function startPeer({ serverUrl, token }, role, service, port) {
+      if (new URL(serverUrl).pathname === "/_private-tunnel/auto") throw new Error("Use the same gateway URL ending in /ws on both peers.");
+      let base = process.pkg ? path.dirname(process.execPath) : path.resolve(__dirname, !0 ? "." : "..", "dist"), executable = path.join(base, process.platform === "win32" ? "ptunnel-peer.exe" : "ptunnel-peer");
+      if (!fs.existsSync(executable)) throw new Error(`Install the optional peer helper at ${executable} or build it with npm run build:peer.`);
+      let child = require("node:child_process").spawn(executable, [], {
+        windowsHide: !0,
+        stdio: ["pipe", "inherit", "inherit"]
+      }), stop = () => child.stdin.end();
+      process.once("SIGINT", stop), process.once("SIGTERM", stop), child.once("error", (error) => {
+        console.error(error.message), process.exitCode = 1;
+      }), child.once("close", (code) => {
+        process.removeListener("SIGINT", stop), process.removeListener("SIGTERM", stop), process.exitCode = code ?? 1;
+      }), child.stdin.on("error", () => child.kill()), child.stdin.write(JSON.stringify({ serverUrl, token, role, service, port }) + `
+`);
     }
     async function main(argv = process.argv.slice(2)) {
       if (argv[0] === "startup" && argv[1] === "run") {
@@ -4543,7 +4659,7 @@ PrivateTunnel ${CLIENT_VERSION} · Termux / Node.js 22.12+
       }
       let filename = configPath(), config = loadConfig(filename), startup = createStartupManager({ configPath: filename }), command = positional[0];
       if (options["fallback-ip"] && command !== "init") throw new Error("Use init --fallback-ip <IP|off> to change the server route.");
-      let hasPublishOptions = !!(options.domain || options.root || options.subdomain || options["public-port"]);
+      let hasPublishOptions = !!(options.domain || options.root || options.subdomain || options["public-port"] || options.service);
       if (command === "startup") {
         if (options.server || options.token || hasPublishOptions || options.startup) throw new Error("Startup commands use saved profiles. Configure the server and target first.");
         let action = positional[1] || "status";
@@ -4602,16 +4718,24 @@ Access key: ${config.token ? "(saved, hidden)" : "(not set)"}`), config.fallback
         config = await configure(config), saveConfig(filename, config), console.log("Settings saved. Run node ptunnel.js to start.");
         return;
       }
+      if (command === "share" || command === "join") {
+        let [, service, port] = positional;
+        if (hasPublishOptions || options.startup || positional.length !== 3 || !validServiceName(service) || !/^[1-9]\d{0,4}$/.test(port) || Number(port) > 65535)
+          throw new Error(`Use ptunnel ${command} <service> <local-port> (1–65535).`);
+        return (!config.serverUrl || !config.token) && (config = await configure(config, { full: !1 }), saveConfig(filename, config)), startPeer(connection(config.serverUrl, config.token, config.fallbackIp), command, service, Number(port));
+      }
       let profile;
       if (command) {
-        let type = ["http", "tcp"].includes(command) ? positional.shift() : "http";
+        let type = ["http", "tcp", "udp"].includes(command) ? positional.shift() : "http";
         if (positional.length !== 1) throw new Error("Specify one local target, e.g. http 3000 or tcp 25565.");
-        profile = tunnelProfile(type, positional[0], options.domain, options.root, options.subdomain, options["public-port"]), (!config.serverUrl || !config.token) && (config = await configure(config, { full: !1 }));
+        profile = tunnelProfile(type, positional[0], options.domain, options.root, options.subdomain, options["public-port"], options.service), (!config.serverUrl || !config.token) && (config = await configure(config, { full: !1 }));
       } else {
         if (hasPublishOptions) throw new Error("Specify a tunnel command with public address options, e.g. tcp 22 --public-port 30001.");
         (!config.serverUrl || !config.token || !config.lastTunnel) && (config = await configure(config)), profile = savedTunnel(config);
       }
       let credentials = connection(config.serverUrl, config.token, config.fallbackIp);
+      if (profile.service && new URL(credentials.serverUrl).pathname === "/_private-tunnel/auto")
+        throw new Error("Named services need the gateway URL ending in /ws.");
       if (Object.assign(config, credentials, { lastTunnel: profile }), options.startup) {
         let serviceProfile = { ...credentials, ...profile, clientId: buildTunnelProfileClientId(config.clientId, profile) };
         options.dryRun || saveConfig(filename, config);

@@ -19,6 +19,7 @@ class TunnelClient {
     this.publicPort = options.publicPort;
     this.clientId = options.clientId || null;
     this.tunnelType = options.tunnelType || 'http';
+    this.service = options.service;
     this.publishDomain = options.publishDomain || '';
     this.publishMode = options.publishMode === 'root' ? 'root' : 'subdomain';
     this.desiredSubdomain = String(options.desiredSubdomain || '').trim().toLowerCase();
@@ -58,7 +59,7 @@ class TunnelClient {
       (this.ws.readyState === WebSocket.CONNECTING || this.ws.readyState === WebSocket.OPEN))) return;
     clearTimeout(this.reconnectTimer);
     this.reconnectTimer = null;
-    if (!this.onWaiting) return this._connectServer();
+    if (!this.onWaiting || this.tunnelType === 'udp') return this._connectServer();
 
     // Check once before publishing. Never poll a healthy service or send application data.
     const socket = this.localCheck = net.createConnection({ host: this.localHost, port: this.localPort });
@@ -146,7 +147,8 @@ class TunnelClient {
       if (this.ws !== ws) return;
       // Request a tunnel
       sendControl(this.ws, {
-        type: MSG.TUNNEL_OPEN,
+        type: this.service ? MSG.SERVICE_OPEN : MSG.TUNNEL_OPEN,
+        ...(this.service ? { service: this.service } : {}),
         protocolVersion: PROTOCOL_VERSION,
         dataTransportVersions: this.dataTransportVersions,
         tcpResetAck: this.tcpResetAck,
@@ -167,6 +169,7 @@ class TunnelClient {
       if (this.ws !== ws || ws.readyState !== ws.OPEN) return;
       if (this.dataTransportSelected) this._watchServer(ws);
       if (isBinary) {
+        if (this.tunnelType === 'udp') { ws.datagrams?.(data); return; }
         if (this.dataTransportSelected) this._handleBinaryFrame(data);
       } else {
         try {
@@ -230,6 +233,11 @@ class TunnelClient {
 
   _handleControlMessage(msg) {
     if (!msg || typeof msg !== 'object' || Array.isArray(msg)) return;
+    if (this.tunnelType === 'udp' && ![MSG.TUNNEL_ASSIGNED,MSG.TUNNEL_ERROR,MSG.PING].includes(msg.type)) return;
+    if (this.service && msg.type === MSG.TUNNEL_ASSIGNED &&
+      (msg.service !== this.service || msg.tunnelType !== this.tunnelType || msg.dataTransportVersion !== DATA_TRANSPORT_VERSION)) {
+      msg = { type: MSG.TUNNEL_ERROR, message: 'Gateway did not confirm the requested service.' };
+    }
     if (msg.type === MSG.TCP_PROBE) {
       const ws = this.ws;
       const port = msg.tcpPort;
@@ -281,6 +289,9 @@ class TunnelClient {
     if (!receiveControl(this.ws, msg)) return;
     switch (msg.type) {
       case MSG.TUNNEL_ASSIGNED:
+        if (this.tunnelType === 'udp' && !this.ws.datagrams) {
+          this.ws.datagrams = require('./udp').localDatagrams(this.ws, this.localHost, this.localPort);
+        }
         clearTimeout(this.ws.setupTimer);
         this.ws.probe?.destroy();
         if (this.ws.directPeer && !this.ws.cachedRoute) this.routeCache?.remember(this.ws.directPeer);
@@ -298,6 +309,7 @@ class TunnelClient {
           publishMode: msg.publishMode || this.publishMode,
           url: msg.url,
           tunnelType: msg.tunnelType,
+          ...(this.service && { service:this.service, publisherPriority:msg.publisherPriority }),
           usingFallback: this.useFallback || Boolean(this.ws.cachedRoute),
           region: this.ws.region,
           tcpCheck: this.ws.probe && msg.tcpPort === this.ws.probePort && msg.publicHost === this.ws.probeHost
@@ -309,10 +321,10 @@ class TunnelClient {
 
       case MSG.TUNNEL_ERROR:
         // A broken link can leave our previous listener alive for up to three 30s heartbeat intervals.
-        if (msg.code === 'ETUNNELBUSY' && this.tunnelType === 'tcp' && this.url && !this.dataTransportSelected
+        if (msg.code === 'ETUNNELBUSY' && (this.tunnelType === 'tcp' || this.service) && this.url && !this.dataTransportSelected
           && this.reconnectAttempts > 0 && this.reconnectAttempts <= 10) {
           this.ws.retrySameRoute = true;
-          this.ws.tunnelFailure = 'Waiting for the previous TCP listener to close.';
+          this.ws.tunnelFailure = this.service ? 'Waiting for the previous publisher to disconnect.' : 'Waiting for the previous TCP listener to close.';
           this.ws.terminate();
           break;
         }

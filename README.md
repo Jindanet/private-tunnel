@@ -97,6 +97,8 @@ npm run server
 
 The setup assistant asks for the admin and publish domains, writes a new `.env` and prepares `data/nginx.example.conf`. Existing settings are preserved. For custom settings see [the environment template](.env.example). [Optional regional servers](docs/en/regions.md) add server selection and reconnects with one client URL. Standalone servers need no VPN.
 
+The source tree also includes [optional named services](docs/en/services.md). Run `npm run service:add` to set up a fixed TCP or UDP port with standby publishers, or a private pair using `ptunnel share` and `ptunnel join`. Private mode uses an additional peer executable on both clients. These features are still in testing and are absent from the 1.4.6 downloads.
+
 Internal listeners default to loopback: WebSocket **8080**, administration **8081**, HTTP proxy **8082**. First boot generates a private administrator bootstrap password when none is supplied. Finish DNS, TLS and reverse-proxy setup before connecting remote clients. For TCP, preopen **30000–40000** in the relevant host/cloud firewalls and NAT; declaring a range does not verify connectivity. [Server deployment](docs/en/server.md).
 
 ## Documentation

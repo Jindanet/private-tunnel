@@ -17,6 +17,7 @@ const {
 const { buildRuntimeRoutes, isExactHost, matchManagedHttpHost, normalizeDomain } = require('./routing');
 const { isValidTunnelToken, clientIp, createAttemptLimiter, isAdminHost } = require('./security');
 const { createAccessKeyStore } = require('./access-keys');
+const { startPeerBroker, PEER_PROTOCOL } = require('./peer');
 const { regionConfig, checkRegionalDomains, createPublisher, createReplica, regionStorage } = require('./regions');
 const { authenticatePrincipal } = require('./tunnel-identity');
 const { DeviceBridge } = require('./device-bridge');
@@ -111,6 +112,12 @@ async function main() {
   }
 
   const tunnelManager = new TunnelManager(runtimeConfig, accessKeyStore);
+  if (process.env.SERVICES_FILE && runtimeConfig.regionReplica) throw new Error('Named services require a primary gateway.');
+  const stopServices = process.env.SERVICES_FILE
+    ? await require('./services').startServices(process.env.SERVICES_FILE, tunnelManager) : null;
+  const hasPeers = stopServices && [...tunnelManager.services.values()].some(service => service.joiner);
+  const peerBroker = hasPeers && await startPeerBroker(tunnelManager.services,
+    Number(process.env.PEER_DISCOVERY_PORT || 0), runtimeConfig.tcpBindHost);
   function onReplicaChange(invalid) {
     for (const ws of tunnelWebSockets.clients) {
       if (!invalid) ws.terminate();
@@ -165,7 +172,9 @@ async function main() {
         !config.ranges.some(([a,b]) => port === 'any' || (/^\d{5}$/.test(port) && Number(port) >= a && Number(port) <= b)))) {
         res.writeHead(503).end(); return;
       }
-      res.writeHead(204, { 'X-PTunnel-Region': runtimeConfig.tunnelDomain, 'X-PTunnel-Priority': config.priority }).end();
+      const load = Math.floor(10 * tunnelWebSockets.clients.size / config.limit) * 10;
+      res.writeHead(204, { 'X-PTunnel-Region': runtimeConfig.tunnelDomain, 'X-PTunnel-Priority': config.priority,
+        'X-PTunnel-Load': load }).end();
       return;
     }
     if (req.method === 'GET' && req.headers['x-ptunnel-route-check'] === '1' && isTunnelPath(req)) {
@@ -223,6 +232,10 @@ async function main() {
     }
     const protocols = String(req.headers['sec-websocket-protocol'] || '').split(',').map((s) => s.trim()).filter(Boolean);
     const isDevice = protocols.length === 1 && protocols[0] === DEVICE_PROTOCOL;
+    if (protocols.includes(PEER_PROTOCOL) && (!peerBroker || protocols.length !== 1 || isRegional(req)
+      || principal.kind !== 'client-key' || principal.clientType === 'device')) {
+      socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n', () => socket.destroy()); return;
+    }
     if ((principal.clientType === 'device') !== isDevice) {
       socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n', () => socket.destroy()); return;
     }
@@ -247,6 +260,7 @@ async function main() {
   wss.on('connection', (ws, req) => {
     ws.on('error', () => {});
     const ip = clientIp(req);
+    if (ws.protocol === PEER_PROTOCOL) { peerBroker.attach(ws, ip); return; }
 
     console.log(`[WS:8080] Tunnel client connected from ${ip}`);
     tunnelManager.handleNewClient(ws, ip);
@@ -339,6 +353,8 @@ async function main() {
     const deadline = setTimeout(() => process.exit(1), 5000);
     deadline.unref();
     regions?.stop?.();
+    stopServices?.();
+    peerBroker?.close();
     clearInterval(storageTimer);
     Promise.all([wsServer, dashboardServer, proxyServer, regions?.server].filter(Boolean).map((server) => new Promise((resolve) => {
       server.close(resolve);

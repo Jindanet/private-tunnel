@@ -74,6 +74,11 @@ class TunnelManager {
       let msg;
       try {
         if (isBinary) {
+          const live = this.tunnels.get(assignedTunnelKey);
+          if (live?.ws === ws && live.service?.reply) {
+            live.service.reply(live, data);
+            return;
+          }
           const frame = decodeDataFrame(data, ws);
           if (!frame) return;
           if (this.tunnels.get(assignedTunnelKey)?.ws === ws) {
@@ -92,7 +97,7 @@ class TunnelManager {
         return;
       }
 
-      const isOpening = msg.type === MSG.TUNNEL_OPEN;
+      const isOpening = msg.type === MSG.TUNNEL_OPEN || msg.type === MSG.SERVICE_OPEN;
       const isChecking = msg.type === MSG.TUNNEL_CHECK;
       if (isChecking) {
         if (checking) {
@@ -156,7 +161,7 @@ class TunnelManager {
   }
 
   async _handleControlMessage(ws, msg, currentTunnelKey, clientIp, setTunnelKey) {
-    if (msg.type === MSG.TUNNEL_OPEN || msg.type === MSG.TUNNEL_CHECK) {
+    if (msg.type === MSG.TUNNEL_OPEN || msg.type === MSG.SERVICE_OPEN || msg.type === MSG.TUNNEL_CHECK) {
       msg = { ...msg, clientId: bindClientIdentity(ws.tunnelPrincipal, msg.clientId) };
       if (ws.regionDomain && !msg.publishDomain) msg.publishDomain = ws.regionDomain;
     }
@@ -165,6 +170,7 @@ class TunnelManager {
       setTunnelKey(null);
     }
     switch (msg.type) {
+      case MSG.SERVICE_OPEN:
       case MSG.TUNNEL_OPEN: {
         if (Object.prototype.hasOwnProperty.call(msg, 'protocolVersion') && msg.protocolVersion !== PROTOCOL_VERSION) {
           sendControl(ws, { type: MSG.TUNNEL_ERROR, message: 'Unsupported tunnel protocol version.' });
@@ -200,6 +206,13 @@ class TunnelManager {
           setTunnelKey(null);
         }
 
+        if (msg.type === MSG.SERVICE_OPEN) {
+          if (selectedVersion !== DATA_TRANSPORT_VERSION || ws.regionDomain || ws.tunnelPrincipal?.kind !== 'client-key'
+            || ws.tunnelPrincipal.clientType === 'device') throw new Error('Named services require a single gateway and a desktop key.');
+          this._attachService(ws, msg, clientIp, setTunnelKey);
+          return;
+        }
+        if (msg.tunnelType === 'udp' || msg.service != null) throw new Error('Use service:open for named services.');
         const tunnelType = msg.tunnelType === 'tcp' ? 'tcp' : 'http';
         const clientRecord = msg.clientId ? await getClientMapping(msg.clientId) : null;
         if (ws.readyState !== ws.OPEN) return;
@@ -395,6 +408,37 @@ class TunnelManager {
     if (!assigned) { this._removeTunnel(tunnelKey, tunnel); setTunnelKey(null); return; }
     tunnel.ready = true;
     console.log(`[TunnelManager] HTTP tunnel: ${assignment.publicHost} -> localhost:${msg.localPort} from ${clientIp}${msg.clientId ? ' (client: ' + msg.clientId.slice(0, 8) + '...)' : ''}`);
+  }
+
+  _attachService(ws, msg, clientIp, setTunnelKey) {
+    const service = this.services?.get(msg.service);
+    const id = ws.tunnelPrincipal.id;
+    if (!service?.port || service.protocol !== msg.tunnelType || !service.publishers.includes(id)
+      || (service.protocol === 'tcp' && this.accessKeyStore.getTcpPorts(id) !== null)) {
+      throw new Error('Service unavailable or not allowed for this access key.');
+    }
+    if (service.active.has(id)) throw Object.assign(new Error('This publisher is already connected.'), { code:'ETUNNELBUSY' });
+    const domain = normalizeDomain(this.runtimeConfig.tunnelDomain);
+    if (!domain) throw new Error('Configure a publish domain first.');
+    const tunnelKey = `service:${service.name}:${id}`;
+    const tunnel = this._createBaseTunnel(ws, msg, clientIp, null, {
+      tunnelKey, label:service.name, publicHost:domain, publishDomain:domain, publishMode:'subdomain',
+      publicUrl:getTcpAddress(service.port, domain),
+    });
+    tunnel.service = service;
+    tunnel.tunnelType = service.protocol;
+    if (service.protocol === 'tcp') {
+      tunnel.tcpConnections = new Map();
+      this.tcpBindings.set(tunnel, { port:service.port, keyId:id });
+    }
+    this.tunnels.set(tunnelKey, tunnel);
+    service.active.set(id, tunnel);
+    setTunnelKey(tunnelKey);
+    tunnel.ready = sendControl(ws, { type:MSG.TUNNEL_ASSIGNED, tunnelType:service.protocol, service:service.name,
+      url:tunnel.publicUrl, publicHost:domain, servicePort:service.port, dataTransportVersion:DATA_TRANSPORT_VERSION,
+      publisherPriority:service.publishers.indexOf(id) + 1,
+      tcpResetAck:supportsTcpResetAck(ws) });
+    if (!tunnel.ready) throw new Error('Service assignment failed.');
   }
 
   async _openTcpTunnel(ws, msg, clientIp, clientRecord, setTunnelKey) {
@@ -959,64 +1003,68 @@ class TunnelManager {
     if (notifyPeer) sendControl(tunnel.ws, { type: MSG.STREAM_ERROR, requestId, message });
   }
 
+  _acceptTcpVisitor(tunnel, sock) {
+    const ws = tunnel.ws;
+    const modern = getTransportVersion(ws) === DATA_TRANSPORT_VERSION;
+    if (tunnel.finishProbe && sock.remoteAddress && this.allowTcpVisitor(sock.remoteAddress)
+      && sock.remoteAddress.replace(/^::ffff:/i, '') === tunnel.clientIp.replace(/^::ffff:/i, '')) {
+      sock.destroy();
+      tunnel.finishProbe(true);
+      return;
+    }
+    if (ws.readyState !== ws.OPEN || this.tunnels.get(tunnel.tunnelKey) !== tunnel
+      || !tunnel.ready || tunnel.tcpConnections.size >= 128
+      || !this.allowTcpVisitor(sock.remoteAddress)) {
+      sock.destroy();
+      return;
+    }
+    const connId = crypto.randomUUID();
+    let socketError = null;
+    let closeReason = null;
+    const connectedAt = Date.now();
+    tunnel.tcpConnections.set(connId, sock);
+    tunnel.stats.connections++;
+    if (this.tcpIdleTimeoutMs) sock.setTimeout(this.tcpIdleTimeoutMs, () => { closeReason = 'configured idle timeout'; sock.destroy(); });
+    sock.setNoDelay?.(true);
+    sock.setKeepAlive?.(true, 30000);
+
+    if (!sendControl(ws, { type: MSG.TCP_CONNECT, connId })) {
+      tunnel.tcpConnections.delete(connId);
+      sock.destroy();
+      return;
+    }
+
+    sock.on('data', (chunk) => {
+      tunnel.stats.bytesIn += chunk.length;
+      if (ws.readyState === ws.OPEN) {
+        if (!sendData(ws, FRAME_TCP_DATA, connId, chunk, sock)) { closeReason = 'tunnel stream write rejected'; sock.destroy(); }
+      }
+    });
+
+    sock.on('end', () => {
+      if (modern) sendControl(ws, {type: TCP_END, connId});
+    });
+
+    sock.on('close', (hadError) => {
+      tunnel.tcpConnections.delete(connId);
+      const reason = socketError || closeReason || (sock._tunnelRemoteReset ? 'client reset' : ws.readyState !== ws.OPEN ? 'tunnel disconnected' : hadError ? 'socket error' : 'visitor closed');
+      console.log(`[TCP] ${new Date().toISOString()} ${connId} closed: ${reason}; read=${sock.bytesRead || 0} written=${sock.bytesWritten || 0} eof=${Boolean(sock.readableEnded)} finished=${Boolean(sock.writableFinished)} duration=${Date.now() - connectedAt}ms`);
+      if (!sock._tunnelRemoteReset && (hadError || !modern || !sock.readableEnded || !sock.writableFinished)
+        && ws.readyState === ws.OPEN) {
+        sendControl(ws, { type: MSG.TCP_CLOSE, connId });
+      }
+    });
+
+    sock.on('error', (error) => { socketError = error.code || 'socket error'; sock.destroy(); });
+  }
+
   _startTcpServer(ws, tunnel, requestedPort) {
     const principal = ws.tunnelPrincipal;
     const keyId = principal?.kind === 'client-key' ? principal.id : null;
     const reserved = this._resolveTcpPorts(principal, requestedPort, ws.regionDomain);
     const fixedPort = reserved?.length === 1 ? reserved[0] : null;
     const modern = getTransportVersion(ws) === DATA_TRANSPORT_VERSION;
-    const server = net.createServer({allowHalfOpen: modern}, (sock) => {
-      if (tunnel.finishProbe && sock.remoteAddress && this.allowTcpVisitor(sock.remoteAddress)
-        && sock.remoteAddress.replace(/^::ffff:/i, '') === tunnel.clientIp.replace(/^::ffff:/i, '')) {
-        sock.destroy();
-        tunnel.finishProbe(true);
-        return;
-      }
-      if (ws.readyState !== ws.OPEN || this.tunnels.get(tunnel.tunnelKey) !== tunnel
-        || !tunnel.ready || tunnel.tcpConnections.size >= 128
-        || !this.allowTcpVisitor(sock.remoteAddress)) {
-        sock.destroy();
-        return;
-      }
-      const connId = crypto.randomUUID();
-      let socketError = null;
-      let closeReason = null;
-      const connectedAt = Date.now();
-      tunnel.tcpConnections.set(connId, sock);
-      tunnel.stats.connections++;
-      if (this.tcpIdleTimeoutMs) sock.setTimeout(this.tcpIdleTimeoutMs, () => { closeReason = 'configured idle timeout'; sock.destroy(); });
-      sock.setNoDelay?.(true);
-      sock.setKeepAlive?.(true, 30000);
-
-      if (!sendControl(ws, { type: MSG.TCP_CONNECT, connId })) {
-        tunnel.tcpConnections.delete(connId);
-        sock.destroy();
-        return;
-      }
-
-      sock.on('data', (chunk) => {
-        tunnel.stats.bytesIn += chunk.length;
-        if (ws.readyState === ws.OPEN) {
-          if (!sendData(ws, FRAME_TCP_DATA, connId, chunk, sock)) { closeReason = 'tunnel stream write rejected'; sock.destroy(); }
-        }
-      });
-
-      sock.on('end', () => {
-        if (modern) sendControl(ws, {type: TCP_END, connId});
-      });
-
-      sock.on('close', (hadError) => {
-        tunnel.tcpConnections.delete(connId);
-        const reason = socketError || closeReason || (sock._tunnelRemoteReset ? 'client reset' : ws.readyState !== ws.OPEN ? 'tunnel disconnected' : hadError ? 'socket error' : 'visitor closed');
-        console.log(`[TCP] ${new Date().toISOString()} ${connId} closed: ${reason}; read=${sock.bytesRead || 0} written=${sock.bytesWritten || 0} eof=${Boolean(sock.readableEnded)} finished=${Boolean(sock.writableFinished)} duration=${Date.now() - connectedAt}ms`);
-        if (!sock._tunnelRemoteReset && (hadError || !modern || !sock.readableEnded || !sock.writableFinished)
-          && ws.readyState === ws.OPEN) {
-          sendControl(ws, { type: MSG.TCP_CLOSE, connId });
-        }
-      });
-
-      sock.on('error', (error) => { socketError = error.code || 'socket error'; sock.destroy(); });
-    });
+    const server = net.createServer({allowHalfOpen: modern}, sock => this._acceptTcpVisitor(tunnel, sock));
 
     tunnel.tcpServer = server;
     server.once('close', () => this.tcpBindings.delete(server));
@@ -1099,7 +1147,7 @@ class TunnelManager {
         let next = ports.next();
         while (!next.done) {
           const owner = this.accessKeyStore?.getTcpPortOwner(next.value);
-          if (reserved ? owner === keyId : !owner) break;
+          if (!this.serviceTcpPorts?.has(next.value) && (reserved ? owner === keyId : !owner)) break;
           next = ports.next();
         }
         if (next.done) {
@@ -1153,6 +1201,11 @@ class TunnelManager {
     if (!tunnel || (expectedTunnel && tunnel !== expectedTunnel)) return null;
 
     this.tunnels.delete(tunnelKey);
+    if (tunnel.service) {
+      this.tcpBindings.delete(tunnel);
+      tunnel.service.active.delete(tunnel.ws.tunnelPrincipal.id);
+      tunnel.service.release?.(tunnel);
+    }
     tunnel.finishProbe?.(false);
     if (this.httpHosts.get(normalizeDomain(tunnel.publicHost)) === tunnelKey) {
       this.httpHosts.delete(normalizeDomain(tunnel.publicHost));

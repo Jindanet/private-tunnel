@@ -95,10 +95,11 @@ function createRegionRoute(url, { cache, publishDomain, avoid, tunnelType, publi
           || name.length > 253 || !/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(name)
           || (publishDomain && name !== publishDomain)) return reject(res.statusCode);
         const priority = Number(res.headers['x-ptunnel-priority'] || 0);
-        if (![0,1,2].includes(priority)) return reject(503);
+        const load = Number(res.headers['x-ptunnel-load'] || 0);
+        if (![0,1,2].includes(priority) || !Number.isInteger(load) || load < 0 || load > 100) return reject(503);
         const result = { address, family, name, ms: Math.round(performance.now() - started) };
         // Give preferred tiers a head start, without waiting on a dead machine.
-        const delay = priority * 400 + (address === avoid?.address ? 1200 : 0);
+        const delay = priority * 400 + load * 2.5 + (address === avoid?.address ? 1200 : 0);
         if (!delay) return resolve(result);
         const timer = setTimeout(resolve, delay, result);
         controller.signal.addEventListener('abort', () => { clearTimeout(timer); reject(503); }, { once: true });

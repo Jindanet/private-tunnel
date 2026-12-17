@@ -4,6 +4,7 @@ const PROTOCOL_VERSION = 1;
 // Control message types
 const MSG = {
   TUNNEL_OPEN: 'tunnel:open',
+  SERVICE_OPEN: 'service:open',
   TUNNEL_CHECK: 'tunnel:check',
   TUNNEL_CHECK_RESULT: 'tunnel:check-result',
   TUNNEL_ASSIGNED: 'tunnel:assigned',
@@ -19,6 +20,10 @@ const MSG = {
   PING: 'ping',
   PONG: 'pong',
 };
+
+function validServiceName(name) {
+  return typeof name === 'string' && /^[a-z0-9][a-z0-9-]{0,47}$/.test(name);
+}
 
 // Binary frame types
 const FRAME_REQUEST_BODY = 0x01;
@@ -96,6 +101,7 @@ function writeBounded(destination, chunk) {
 }
 
 module.exports = {
+  validServiceName,
   parsePublicTcpPort,
   PROTOCOL_VERSION,
   MSG,

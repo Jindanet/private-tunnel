@@ -47,7 +47,7 @@ class TunnelUI {
     this.interactive = Boolean(output.isTTY && !plain && env.TERM !== 'dumb');
     this.color = Boolean(output.isTTY && !plain && !Object.hasOwn(env, 'NO_COLOR') && env.TERM !== 'dumb');
     this.localTarget = clean(localTarget);
-    this.tunnelType = tunnelType === 'tcp' ? 'tcp' : 'http';
+    this.tunnelType = ['tcp','udp'].includes(tunnelType) ? tunnelType : 'http';
     this.status = 'connecting';
     this.url = ''; this.error = ''; this.hint = '';
     this.requests = [];
@@ -99,7 +99,7 @@ class TunnelUI {
     lines.push(`  Status:       ${this.paint((this.status === 'online' ? '● ' : '○ ') + this.status, color)}`);
     if (this.url) {
       const label = this.status === 'stopped' ? 'Last address:' : 'Forwarding:  ';
-      const type = this.tunnelType === 'tcp' ? '[TCP] ' : '';
+      const type = this.tunnelType === 'http' ? '' : '[' + this.tunnelType.toUpperCase() + '] ';
       const forwarding = `  ${label} ${type}${this.url} → ${this.localTarget}`;
       if (width(forwarding) <= columns) {
         lines.push(`  ${label} ${this.paint(type + this.url, 32)} → ${this.localTarget}`);
@@ -157,12 +157,13 @@ class TunnelUI {
     return 'TCP reachability not checked · ยังไม่ได้ตรวจจากภายนอก';
   }
 
-  setConnected(url, localTarget, tunnelType, usingFallback = false, tcpCheck, region) {
+  setConnected(url, localTarget, tunnelType, usingFallback = false, tcpCheck, region, service, priority) {
     if (this.stopped) return;
     this.status = 'online'; this.url = clean(url);
-    this.localTarget = clean(localTarget); this.tunnelType = tunnelType === 'tcp' ? 'tcp' : 'http';
+    this.localTarget = clean(localTarget); this.tunnelType = ['tcp','udp'].includes(tunnelType) ? tunnelType : 'http';
     this.error = '';
-    this.hint = [region && `${region.name} · ${region.ms} ms`, usingFallback && 'Using fallback route',
+    this.hint = [service && `${clean(service)} · publisher priority ${Number(priority) || 1}`,
+      region && `${region.name} · ${region.ms} ms`, usingFallback && 'Using fallback route',
       this.tunnelType === 'tcp' && TunnelUI.tcpCheckText(tcpCheck)].filter(Boolean).join(' · ');
     this.update(() => {
       this.line('ONLINE · กำลังแชร์', 32); this.line('Public address:', 32);

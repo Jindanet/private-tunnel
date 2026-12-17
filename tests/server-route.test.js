@@ -6,10 +6,33 @@ const dns = require('node:dns').promises;
 const http = require('node:http');
 const { once } = require('node:events');
 const { randomUUID } = require('node:crypto');
-const { watchServerRoute, createRouteCache, lookupWithCache, isPublicPeer } = require('../client/server-route');
+const { watchServerRoute, createRouteCache, lookupWithCache, isPublicPeer, createRegionRoute } = require('../client/server-route');
 const TunnelClient = require('../client/tunnel-client');
 const { WebSocketServer } = require('ws');
 const { MSG } = require('../shared/protocol');
+
+test('region selection favors the less loaded gateway and rejects an invalid load hint', async t => {
+  const url = new URL('wss://connect.example.test/_private-tunnel/auto');
+  const addresses = ['192.0.2.1', '192.0.2.2'];
+  t.mock.method(require('node:dns'), 'lookup', (_host, _options, cb) => cb(null, addresses.map(address => ({ address, family:4 }))));
+  let load = '90';
+  t.mock.method(require('node:https'), 'request', (options, receive) => ({
+    on() {},
+    end() {
+      options.lookup(null, null, (_error, ip) => receive({
+        resume() {}, statusCode:204, headers: { 'x-ptunnel-region':'apps.example.test',
+          'x-ptunnel-load':ip === addresses[0] ? load : '10' },
+      }));
+    },
+  }));
+  const choose = () => new Promise((resolve, reject) => createRegionRoute(url).lookup(url.hostname, {},
+    (error, address) => error ? reject(error) : resolve(address)));
+  assert.equal(await choose(), addresses[1]);
+  load = '-50';
+  assert.equal(await choose(), addresses[1]);
+  load = undefined;
+  assert.equal(await choose(), addresses[0]);
+});
 
 test('only public peers can receive an automated TCP check', () => {
   for (const ip of ['127.0.0.1','::1','::ffff:127.0.0.1','10.5.0.1','192.168.1.5','172.22.0.2',
