@@ -2,7 +2,6 @@ const { app, BrowserWindow, ipcMain, shell, clipboard, Tray, Menu, nativeImage, 
 const path = require('node:path');
 const fs = require('node:fs');
 const crypto = require('node:crypto');
-const net = require('node:net');
 const { pathToFileURL } = require('node:url');
 const { getExternalWebUrl, validateTunnelInput } = require('./security');
 const WebSocket = require('ws');
@@ -55,7 +54,7 @@ function pollBootServices() {
       if (bootActions.has(tunnel.id)) continue;
       const entry = entries.find((item) => item.clientId === tunnel.clientId);
       if (entry) mainWindow?.webContents.send('tunnel-status', { id: tunnel.id, status: entry.installed ? entry.status : 'error',
-        url: entry.url, error: entry.installed ? entry.error : 'Boot service files are missing. Turn startup off, then on to reinstall.' });
+        url: entry.url, tcpCheck: entry.tcpCheck, error: entry.installed ? entry.error : 'Boot service files are missing. Turn startup off, then on to reinstall.' });
     }
   } catch { /* The startup controls report manifest errors when used. */ }
   startupPoll = setTimeout(pollBootServices, 3000);
@@ -222,17 +221,6 @@ async function checkTunnelConfigWithServer({
 }
 
 const tunnelInstances = new Map();
-const pendingStarts = new Map();
-
-function isLocalServiceReady(port) {
-  return new Promise((resolve) => {
-    const socket = net.createConnection({ host: 'localhost', port });
-    const finish = (ready) => { socket.destroy(); resolve(ready); };
-    socket.setTimeout(1500, () => finish(false));
-    socket.once('connect', () => finish(true));
-    socket.once('error', () => finish(false));
-  });
-}
 let mainWindow = null;
 let tray = null;
 let isQuitting = false;
@@ -332,7 +320,7 @@ app.whenReady().then(() => {
 app.on('window-all-closed', () => {});
 
 app.on('before-quit', (event) => {
-  if (!isQuitting && (tunnelInstances.size || pendingStarts.size || bootActions.size)) {
+  if (!isQuitting && (tunnelInstances.size || bootActions.size)) {
     event.preventDefault();
     mainWindow.show();
     mainWindow.focus();
@@ -358,7 +346,7 @@ handleTrusted('get-config', () => ({
   tunnels: config.tunnels.map((tunnel) => {
     let entry;
     try { entry = bootEntry(tunnel); } catch { /* Keep ordinary profiles editable. */ }
-    return { ...tunnel, startup: Boolean(entry), startupState: entry ? { status: entry.status, url: entry.url, error: entry.error } : null };
+    return { ...tunnel, startup: Boolean(entry), startupState: entry ? { status: entry.status, url: entry.url, tcpCheck: entry.tcpCheck, error: entry.error } : null };
   }),
   configPath: CONFIG_PATH,
   credentialStorageError,
@@ -377,7 +365,6 @@ handleTrusted('set-tunnel-startup', async (_, payload) => {
         return { ok: true, enabled: false, cleanupPending: Boolean(removed?.cleanupPending) };
       }
       if (!config.serverUrl || !config.token || credentialStorageError) return { error: 'Save and unlock the server profile before enabling startup.' };
-      pendingStarts.delete(tunnel.id);
       tunnelInstances.get(tunnel.id)?.disconnect();
       tunnelInstances.delete(tunnel.id);
       mainWindow?.webContents.send('tunnel-status', { id: tunnel.id, status: 'stopped', url: '' });
@@ -462,7 +449,6 @@ handleTrusted('add-tunnel', (_, payload) => {
 });
 
 function deleteSavedTunnel(id) {
-  pendingStarts.delete(id);
   const client = tunnelInstances.get(id);
   if (client) {
     client.disconnect();
@@ -492,13 +478,6 @@ handleTrusted('start-tunnel', async (_, id) => {
   if (!config.serverUrl || !config.token) {
     return { error: 'Save the server profile first. This GUI requires both server URL and token.' };
   }
-  const generation = Symbol('start');
-  pendingStarts.set(id, generation);
-  const ready = await isLocalServiceReady(tunnel.port);
-  if (pendingStarts.get(id) !== generation) return { error: 'Start cancelled.' };
-  pendingStarts.delete(id);
-  if (!ready) return { error: `Your local app is not running on port ${tunnel.port}. Open it first, then try again.` };
-
   const existing = tunnelInstances.get(id);
   if (existing) {
     existing.disconnect();
@@ -507,6 +486,7 @@ handleTrusted('start-tunnel', async (_, id) => {
 
   const TunnelClient = require('../client/tunnel-client');
   const client = new TunnelClient({
+    routeCachePath: CONFIG_PATH + '.route',
     serverUrl: config.serverUrl,
     token: config.token,
     localHost: 'localhost',
@@ -517,9 +497,14 @@ handleTrusted('start-tunnel', async (_, id) => {
     publishDomain: tunnel.publishDomain || '',
     publishMode: tunnel.publishMode === 'root' ? 'root' : 'subdomain',
     desiredSubdomain: tunnel.desiredSubdomain || '',
-    onConnected: ({ url }) => {
+    onWaiting: (target, reason) => {
       if (tunnelInstances.get(id) !== client) return;
-      mainWindow?.webContents.send('tunnel-status', { id, status: 'online', url });
+      mainWindow?.webContents.send('tunnel-status', { id, status: 'connecting', url: '',
+        error: `Waiting for ${target} (${reason}). Retrying automatically.` });
+    },
+    onConnected: ({ url, tcpCheck }) => {
+      if (tunnelInstances.get(id) !== client) return;
+      mainWindow?.webContents.send('tunnel-status', { id, status: 'online', url, tcpCheck });
     },
     onDisconnected: (info) => {
       if (tunnelInstances.get(id) !== client) return;
@@ -552,7 +537,6 @@ handleTrusted('start-tunnel', async (_, id) => {
 });
 
 handleTrusted('stop-tunnel', async (_, id) => {
-  pendingStarts.delete(id);
   const client = tunnelInstances.get(id);
   tunnelInstances.delete(id);
   if (client) {

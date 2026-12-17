@@ -143,11 +143,27 @@ class TunnelUI {
     this.lastLineCount = this.physicalRows(lines);
   }
 
-  setConnected(url, localTarget, tunnelType, usingFallback = false) {
+  setWaiting(target, reason) {
+    if (this.stopped) return;
+    this.status = 'waiting for local app';
+    this.url = ''; this.error = '';
+    this.hint = clean(`Waiting for ${target} (${reason}) · เปิดแอปแล้วระบบจะลองใหม่เอง`);
+    this.update(() => this.line(this.hint, 33));
+  }
+
+  static tcpCheckText(result) {
+    if (result === 'passed') return 'TCP reachable from this network · ทดสอบจากเครือข่ายนี้ผ่าน';
+    if (result === 'failed') return 'TCP check failed · ตรวจพอร์ตสาธารณะ ไฟร์วอลล์ และเส้นทางเครือข่าย';
+    return 'TCP reachability not checked · ยังไม่ได้ตรวจจากภายนอก';
+  }
+
+  setConnected(url, localTarget, tunnelType, usingFallback = false, tcpCheck) {
     if (this.stopped) return;
     this.status = 'online'; this.url = clean(url);
     this.localTarget = clean(localTarget); this.tunnelType = tunnelType === 'tcp' ? 'tcp' : 'http';
-    this.error = ''; this.hint = usingFallback ? 'Using fallback route · กำลังใช้เส้นทางสำรอง' : '';
+    this.error = '';
+    this.hint = [usingFallback && 'Using fallback route',
+      this.tunnelType === 'tcp' && TunnelUI.tcpCheckText(tcpCheck)].filter(Boolean).join(' · ');
     this.update(() => {
       this.line('ONLINE · กำลังแชร์', 32); this.line('Public address:', 32);
       this.line(this.url, 32); this.line(`Local: ${this.tunnelType} ${this.localTarget}`);

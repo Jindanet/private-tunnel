@@ -453,6 +453,21 @@ class TunnelManager {
       }
     }
 
+    let tcpProbeSeen;
+    if (msg.tcpProbe === true && ws.readyState === ws.OPEN && this.tunnels.get(tunnelKey) === tunnel
+      && tunnel.publicHost === this.runtimeConfig.primaryDomain && this.allowTcpVisitor(clientIp)
+      && tcpPort >= 30001 && tcpPort <= 40000) {
+      // While unpublished, consume a single empty connection from the authenticated client's network.
+      tcpProbeSeen = await new Promise((resolve) => {
+        const timer = setTimeout(() => tunnel.finishProbe(false), 2500);
+        tunnel.finishProbe = (seen) => {
+          clearTimeout(timer);
+          delete tunnel.finishProbe;
+          resolve(seen);
+        };
+        if (!sendControl(ws, { type: MSG.TCP_PROBE, tcpPort, publicHost: tunnel.publicHost })) tunnel.finishProbe(false);
+      });
+    }
     if (ws.readyState !== ws.OPEN || this.tunnels.get(tunnelKey) !== tunnel) {
       this._removeTunnel(tunnelKey, tunnel);
       setTunnelKey(null);
@@ -469,6 +484,7 @@ class TunnelManager {
       publishDomain: normalizeDomain(domainChoice.domain),
       url: tunnel.publicUrl,
       tcpPort,
+      ...(tcpProbeSeen !== undefined ? { tcpProbeSeen } : {}),
       ...(this.accessKeyStore?.getTcpPortOwner(tcpPort) ? { tcpPortReserved: true } : {}),
     });
     if (!assigned) { this._removeTunnel(tunnelKey, tunnel); setTunnelKey(null); return; }
@@ -934,6 +950,12 @@ class TunnelManager {
     const fixedPort = reserved?.length === 1 ? reserved[0] : null;
     const modern = getTransportVersion(ws) === DATA_TRANSPORT_VERSION;
     const server = net.createServer({allowHalfOpen: modern}, (sock) => {
+      if (tunnel.finishProbe && sock.remoteAddress && this.allowTcpVisitor(sock.remoteAddress)
+        && sock.remoteAddress.replace(/^::ffff:/i, '') === tunnel.clientIp.replace(/^::ffff:/i, '')) {
+        sock.destroy();
+        tunnel.finishProbe(true);
+        return;
+      }
       if (ws.readyState !== ws.OPEN || this.tunnels.get(tunnel.tunnelKey) !== tunnel
         || !tunnel.ready || tunnel.tcpConnections.size >= 128
         || !this.allowTcpVisitor(sock.remoteAddress)) {
@@ -1112,6 +1134,7 @@ class TunnelManager {
     if (!tunnel || (expectedTunnel && tunnel !== expectedTunnel)) return null;
 
     this.tunnels.delete(tunnelKey);
+    tunnel.finishProbe?.(false);
     if (this.httpHosts.get(normalizeDomain(tunnel.publicHost)) === tunnelKey) {
       this.httpHosts.delete(normalizeDomain(tunnel.publicHost));
     }

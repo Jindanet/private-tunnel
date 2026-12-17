@@ -70,6 +70,20 @@ The CLI keeps a plaintext access key in `~/.ptunnel`, with mode `0600` on Unix. 
 
 Network loss triggers bounded retries with backoff and jitter. An interrupted request or TCP connection does not resume. Authentication rejection requires updating the key. Ctrl+C stops an interactive client; removing the boot job is necessary to prevent an installed service from starting again.
 
+## Automatic connection checks
+
+Run `ptunnel tcp 62019` or `ptunnel http 3000` as usual. The CLI, desktop and boot worker open a short, empty TCP connection to the local target before publishing or reconnecting. If it fails, the client waits two seconds between attempts. Start the app to continue, or stop sharing to cancel. Applications may log this empty connection. This check only tests whether the port accepts connections.
+
+After a direct WSS tunnel is assigned, the client remembers the verified server address for five minutes in a private `.route` file beside its profile (in the worker state directory for boot jobs). If DNS fails or takes over two seconds, the client can reuse that address with the original hostname and full TLS checks. Only a successful direct connection using DNS or a matching DNS refresh renews the cache. It contains no access key. Cloudflare-proxied connections and explicit fallback settings skip the automatic cache.
+
+For TCP, updated clients and gateways can test the actual listener from the client's network before forwarding traffic. This requires a direct public WSS peer, matching control and TCP hostnames, the same client source IP, and an assigned port in 30001–40000. The test sends no application data, takes at most 2.5 seconds at the gateway, and does not count as a visitor.
+
+- **Reachable** means one TCP handshake reached that gateway from this network at setup. Other networks may have different access.
+- **Failed** means the test could not be confirmed. Check the port, visitor policy, firewall, NAT and routing. The tunnel stays available.
+- **Not checked** means the test was unavailable, for example on an older gateway or a private route. Verify from a separate network.
+
+Reinstall existing boot jobs to pick up the updated client. A running tunnel cannot restore an interrupted TCP session or keep serving during a full gateway outage.
+
 ## Optional backup route to the same server
 
 The CLI can reach a WSS hostname through a second IP, such as its [Tailscale address](https://tailscale.com/docs/reference/connection-types). Both machines need a working route. Allow the client to reach only the control port through the private network. The backup listener must enforce the same access rules and serve a trusted certificate for the original hostname on the same port and path. Keep the admin dashboard and unrelated TCP ports restricted.

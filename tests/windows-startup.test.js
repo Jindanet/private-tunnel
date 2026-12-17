@@ -5,6 +5,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const net = require('node:net');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawn, execFile } = require('node:child_process');
@@ -58,7 +59,10 @@ test('Windows startup stop kills orphan workers, rejects retries and recovers pa
     clearTimeout(watchdog);
   });
   phase='install';
-  info=await boot.enable({serverUrl:`ws://127.0.0.1:${gateway.address().port}`,token:'ci-only-key-at-least-thirty-two-characters',clientId:crypto.randomUUID(),tunnelType:'tcp',localPort:9});
+  const local=net.createServer(socket=>socket.end());
+  local.listen(0,'127.0.0.1');await once(local,'listening');
+  t.after(()=>local.close());
+  info=await boot.enable({serverUrl:`ws://127.0.0.1:${gateway.address().port}`,token:'ci-only-key-at-least-thirty-two-characters',clientId:crypto.randomUUID(),tunnelType:'tcp',localPort:local.address().port});
   await waitFor(()=>boot.status()[0].status==='online');
   assert.equal(connections,1);
   phase='stop legacy launcher';

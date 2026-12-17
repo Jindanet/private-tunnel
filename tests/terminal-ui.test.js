@@ -41,6 +41,17 @@ test('interactive consoles restore the dashboard, batch request bursts and relea
   assert.equal(f.output.writes.join(''),stopped,'Late callbacks cannot redraw a stopped UI');
 });
 
+test('local waiting, unverified public access and a failed check remain distinct in plain output', () => {
+  const f=terminal({plain:true});
+  f.ui.setWaiting('localhost:62019','ECONNREFUSED');
+  assert.match(f.last(), /Waiting for localhost:62019/);
+  for (const [check, expected] of [[undefined,/not checked/],['failed',/check failed/],['passed',/reachable from this network/]]) {
+    f.ui.setConnected('gateway.example.test:30001','localhost:62019','tcp',false,check);
+    assert.match(f.last(),expected);
+  }
+  f.ui.stop();
+});
+
 test('plain output, redirected streams and narrow terminals keep complete addresses without cursor controls',()=>{
   for(const options of [{plain:true},{tty:false},{columns:40},{rows:8},{env:{TERM:'dumb'}}]){
     const f=terminal({...options,env:{NO_COLOR:'1',...options.env}});

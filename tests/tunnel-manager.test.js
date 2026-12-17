@@ -108,6 +108,7 @@ function fixture({
     process: { env: {} },
     setInterval: () => ({}),
     clearInterval() {},
+    setTimeout,
     clearTimeout,
     setImmediate,
     clearImmediate,
@@ -426,6 +427,45 @@ const tcpPortOrder = [
   ...Array.from({ length: 25535 }, (_, index) => 40001 + index),
   ...Array.from({ length: 28976 }, (_, index) => 1024 + index),
 ];
+
+test('a gateway TCP check consumes only the client network handshake, without forwarding it to the app', async () => {
+  const { manager, servers } = fixture({ runtimeConfig: { primaryDomain: 'publish.example.test', tcpAllowedPorts: '30001' } });
+  const ws = socket();
+  manager.handleNewClient(ws, '192.0.2.3');
+  ws.control({ type: MSG.TUNNEL_OPEN, tunnelType: 'tcp', tcpProbe: true });
+  await flush();
+  assert.equal(ws.messages[0].type, MSG.TCP_PROBE);
+  const tunnel = manager.tunnels.get('tcp:30001');
+  assert.equal(tunnel.ready, false);
+  const attempt = remoteAddress => {
+    const socket = { remoteAddress, destroy() { this.destroyed = true; } };
+    servers[0].emit('connection', socket);
+    assert.equal(socket.destroyed, true);
+  };
+  attempt('192.0.2.4');
+  assert.equal(typeof tunnel.finishProbe, 'function');
+  attempt('::ffff:192.0.2.3');
+  await flush();
+  assert.equal(ws.messages[1].type, MSG.TUNNEL_ASSIGNED);
+  assert.equal(ws.messages[1].tcpProbeSeen, true);
+  assert.equal(tunnel.ready, true);
+  assert.equal(tunnel.stats.connections, 0);
+  assert.equal(tunnel.tcpConnections.size, 0);
+  ws.close();
+});
+
+test('a cancelled TCP check cannot publish later or hold the port', async () => {
+  const { manager, reservedPorts } = fixture({ runtimeConfig: { primaryDomain: 'publish.example.test', tcpAllowedPorts: '30001' } });
+  const ws = socket();
+  manager.handleNewClient(ws, '192.0.2.3');
+  ws.control({ type: MSG.TUNNEL_OPEN, tunnelType: 'tcp', tcpProbe: true });
+  await flush();
+  assert.equal(ws.messages[0].type, MSG.TCP_PROBE);
+  ws.close();
+  await flush();
+  assert.equal(reservedPorts.size, 0);
+  assert.equal(ws.messages.length, 1);
+});
 
 test('TCP allocation starts at 30000 and publishes the actual listener without a probe', async () => {
   const { manager, servers, listenAttempts, reservedPorts, openedPorts } = fixture();

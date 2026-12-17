@@ -102,6 +102,13 @@ async function runElectronChecks() {
     webPreferences:{contextIsolation:true,nodeIntegration:false,sandbox:true,offscreen:true,backgroundThrottling:false,partition:'renderer-tests-' + process.pid},
   });
   const errors = [];
+  const pressTab = async () => {
+    // Input events and executeJavaScript travel on separate queues. Observe keyup before checking focus.
+    await win.webContents.executeJavaScript("window.tabDone = new Promise(resolve => window.addEventListener('keyup', () => resolve(true), {once:true, capture:true})); void 0");
+    win.webContents.sendInputEvent({type:'keyDown',keyCode:'Tab'});
+    win.webContents.sendInputEvent({type:'keyUp',keyCode:'Tab'});
+    await win.webContents.executeJavaScript('window.tabDone');
+  };
   const capture = async (name) => {
     if (!process.env.PT_RENDERER_CAPTURE_DIR) return;
     await new Promise((resolve) => setTimeout(resolve, 100));
@@ -136,8 +143,7 @@ async function runElectronChecks() {
     assert.equal(await win.webContents.executeJavaScript('document.querySelector(".sidebar").inert'), true, 'Covered sidebar is removed from keyboard navigation');
     await win.webContents.executeJavaScript('document.getElementById("confirm-add-btn").focus()');
     for (let index = 0; index < 8; index += 1) {
-      win.webContents.sendInputEvent({type:'keyDown',keyCode:'Tab'});
-      win.webContents.sendInputEvent({type:'keyUp',keyCode:'Tab'});
+      await pressTab();
       const hiddenFocus = await win.webContents.executeJavaScript('document.querySelector(".sidebar").contains(document.activeElement)');
       assert.equal(hiddenFocus, false, 'Tab cannot reach controls covered by the creation editor');
     }
@@ -174,8 +180,7 @@ async function runElectronChecks() {
     assert.ok(reflow.panel <= reflow.panelWidth + 1, JSON.stringify(reflow));
     await win.webContents.executeJavaScript('document.activeElement.blur(); document.getElementById("close-guide-btn").focus()');
     for (let index = 0; index < 12; index += 1) {
-      win.webContents.sendInputEvent({type:'keyDown',keyCode:'Tab'});
-      win.webContents.sendInputEvent({type:'keyUp',keyCode:'Tab'});
+      await pressTab();
     }
     const contained = await win.webContents.executeJavaScript('document.getElementById("panel-guide").contains(document.activeElement)');
     assert.equal(contained, true, 'Native dialog keeps keyboard focus inside');
@@ -286,6 +291,14 @@ async function browserChecks() {
   fixture.startupFailure='Administrator approval cancelled';startupToggle().click();await approveStartup();await pause(40);
   ensure(getComputedStyle(document.querySelector('.tcard-url')).display!=='none'&&document.querySelector('.url-error').textContent.includes('cancelled'),'Stopped cards show startup installation errors');
   fixture.startupFailure='';
+  fixture.emitStatus({id,status:'connecting',error:'Waiting for localhost:3000 (ECONNREFUSED). Retrying automatically.'});
+  ensure(document.querySelector('.url-none').textContent.includes('Waiting for localhost:3000') && !document.querySelector('.copy-btn'), 'Waiting for the local app does not advertise a public URL');
+  fixture.config.tunnels[0].type='tcp';
+  for (const [tcpCheck, message] of [['unchecked','not been checked'],['failed','TCP check failed'],['passed','from this network']]) {
+    fixture.emitStatus({id,status:'online',url:'server.example.test:30001',tcpCheck});
+    ensure(document.querySelector('.tcard-url').textContent.includes(message),'TCP check displayed separately from tunnel status');
+  }
+  fixture.config.tunnels[0].type='http';
   fixture.emitStatus({id,status:'online',url:'https://shared.public.example.test'});
   passed.push('boot startup opt-in, cancellation, install and remove');
   fixture.emitRequest({id,method:'<img src=x>',path:'/<script>alert(1)</script>',statusCode:'<svg onload=alert(1)>'});

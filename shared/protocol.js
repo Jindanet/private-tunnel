@@ -14,6 +14,7 @@ const MSG = {
   STREAM_END: 'stream:end',
   STREAM_ERROR: 'stream:error',
   TCP_CONNECT: 'tcp:connect',
+  TCP_PROBE: 'tcp:probe',
   TCP_CLOSE: 'tcp:close',
   PING: 'ping',
   PONG: 'pong',

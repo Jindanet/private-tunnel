@@ -240,7 +240,7 @@ PrivateTunnel ${CLIENT_VERSION} · Termux / Node.js 22.12+
   --plain                        Line-by-line logs without dashboard or colors
   --version                      Show the client release version
   Config: ${configPath()}
-  Ctrl+C to stop. Open your local service before starting a tunnel.
+  Ctrl+C to stop. The tunnel waits for your local service to start.
 `);
 }
 
@@ -250,8 +250,10 @@ function startTunnel(config, profile, options) {
   const ui = new TunnelUI({ plain: options.plain, localTarget: targetOf(profile), tunnelType: profile.tunnelType });
   const client = new TunnelClient({
     ...connection(config.serverUrl, config.token, config.fallbackIp), ...profile,
+    routeCachePath: configPath() + '.route',
     clientId: buildTunnelProfileClientId(config.clientId, profile),
-    onConnected: ({ url, tunnelType, usingFallback }) => ui.setConnected(url, targetOf(profile), tunnelType, usingFallback),
+    onWaiting: (target, reason) => ui.setWaiting(target, reason),
+    onConnected: ({ url, tunnelType, usingFallback, tcpCheck }) => ui.setConnected(url, targetOf(profile), tunnelType, usingFallback, tcpCheck),
     onDisconnected: (info) => ui.setDisconnected(info?.message),
     onRequest: (info) => ui.addRequest(info),
     onError: (error) => {
@@ -307,6 +309,7 @@ async function main(argv = process.argv.slice(2)) {
       for (const entry of entries) {
         console.log(`${entry.id}  ${entry.tunnelType} ${entry.localHost}:${entry.localPort}  ${entry.installed ? entry.status : 'installation missing'}`);
         if (entry.url) console.log(`Public: ${entry.url}`);
+        if (entry.status === 'online' && entry.tunnelType === 'tcp') console.log(TunnelUI.tcpCheckText(entry.tcpCheck));
         if (entry.error) console.log(`Error: ${entry.error}`);
         if (entry.status === 'online') console.log(`Worker version: ${entry.workerVersion || 'unknown (reinstall the boot job)'}; data transport: ${entry.dataTransportVersion || 'unknown'}; TCP reset ACK: ${entry.tcpResetAck ? 'on' : 'off'}`);
         console.log(`Provider: ${entry.provider}\nLog: ${entry.logPath}\n${entry.note}`);
@@ -351,6 +354,7 @@ async function main(argv = process.argv.slice(2)) {
   if (command === 'reset') {
     if (startup.status().length) throw new Error('Remove boot services with startup remove all before resetting the saved profile.');
     delete config.serverUrl; delete config.token; delete config.fallbackIp; delete config.lastTunnel;
+    fs.rmSync(filename + '.route', { force: true });
     saveConfig(filename, config);
     console.log('Profile reset. Run node ptunnel.js to set up again.');
     return;

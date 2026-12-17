@@ -111,6 +111,7 @@ function createStartupManager({ configPath, channel = 'cli', platform = process.
         error: error || state?.error || null, installed: fs.existsSync(info.profilePath),
         workerVersion: state?.version || null, dataTransportVersion: state?.dataTransportVersion || null,
         tcpResetAck: state?.tcpResetAck === true,
+        tcpCheck: fresh && state?.status === 'online' ? state.tcpCheck : undefined,
         lastStatus: state?.status || null, updatedAt: state?.updatedAt || null };
     });
   }

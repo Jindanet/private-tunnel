@@ -5,12 +5,13 @@ const { MSG, PROTOCOL_VERSION, DATA_TRANSPORT_VERSION, TCP_END, FRAME_REQUEST_BO
   selectTransport, getTransportVersion, supportsTcpResetAck, receiveControl, decodeDataFrame, sendControl, sendData, writeFrame, discardFrame, cancelStream } = require('../shared/tunnel-v4');
 const { createForwardRequest, formatLocalTarget } = require('./local-forwarder');
 const { requireSecureServerWebSocketUrl } = require('./server-url');
-const { watchServerRoute } = require('./server-route');
+const { watchServerRoute, createRouteCache, lookupWithCache, isPublicPeer } = require('./server-route');
 
 class TunnelClient {
   constructor(options) {
     this.serverUrl = requireSecureServerWebSocketUrl(options.serverUrl, options.fallbackIp);
     this.fallbackIp = options.fallbackIp;
+    if (!this.fallbackIp) this.routeCache = createRouteCache(new URL(this.serverUrl), options.routeCachePath);
     this.useFallback = false;
     this.token = options.token || null;
     this.localHost = options.localHost || 'localhost';
@@ -43,6 +44,7 @@ class TunnelClient {
     this.onRequest = options.onRequest || (() => {});
     this.onError = options.onError || (() => {});
     this.onDiagnostic = options.onDiagnostic || (() => {});
+    this.onWaiting = options.onWaiting;
 
     // HTTP: requestId -> active local request/response stream state
     this.requestStreams = new Map();
@@ -52,19 +54,52 @@ class TunnelClient {
   }
 
   connect() {
-    if (this.ws && (this.ws.readyState === WebSocket.CONNECTING || this.ws.readyState === WebSocket.OPEN)) return;
+    if (!this.shouldReconnect || this.localCheck || (this.ws &&
+      (this.ws.readyState === WebSocket.CONNECTING || this.ws.readyState === WebSocket.OPEN))) return;
     clearTimeout(this.reconnectTimer);
     this.reconnectTimer = null;
+    if (!this.onWaiting) return this._connectServer();
+
+    // Check once before publishing. Never poll a healthy service or send application data.
+    const socket = this.localCheck = net.createConnection({ host: this.localHost, port: this.localPort });
+    const finish = (error) => {
+      if (this.localCheck !== socket) return;
+      this.localCheck = null;
+      socket.destroy();
+      if (!this.shouldReconnect) return;
+      if (!error) {
+        this.waitingForLocal = false;
+        try { this._connectServer(); }
+        catch (err) {
+          this.shouldReconnect = false;
+          this.onError(Object.assign(err, { code: 'ETUNNELSETUP' }));
+        }
+        return;
+      }
+      this.reconnectTimer = setTimeout(() => this.connect(), 2000);
+      if (!this.waitingForLocal) {
+        this.waitingForLocal = true;
+        this.onWaiting(formatLocalTarget(this.localHost, this.localPort), error.code || 'unavailable');
+      }
+    };
+    socket.setTimeout(2000, () => finish({ code: 'ETIMEDOUT' }));
+    socket.once('error', finish);
+    socket.once('connect', () => finish());
+  }
+
+  _connectServer() {
     clearTimeout(this.serverSilenceTimer);
     this.serverSilenceTimer = null;
     const url = new URL(this.serverUrl);
     url.searchParams.delete('token');
     const fallback = this.useFallback && this.fallbackIp;
+    let cached = false;
     let rateLimited = false;
     this.dataTransportVersion = 1;
     this.dataTransportSelected = false;
     const ws = this.ws = new WebSocket(url, {
       headers: this.token ? { Authorization: `Bearer ${this.token}` } : {},
+      ...(this.routeCache?.address() && { lookup: lookupWithCache(this.routeCache, () => { cached = true; }) }),
       // Override only the dial address. Host, TLS SNI and certificate verification keep the original name.
       ...(fallback && {
         family: net.isIP(fallback),
@@ -87,10 +122,18 @@ class TunnelClient {
     ws.once('upgrade', (response) => {
       response.socket.setKeepAlive?.(true, 15000);
       if (fallback) return;
+      ws.cachedRoute = cached;
+      if (url.protocol === 'wss:' && response.socket.authorized && !response.headers['cf-ray']) {
+        ws.directPeer = response.socket.remoteAddress;
+        if (this.tunnelType === 'tcp' && isPublicPeer(ws.directPeer)) ws.probeHost = url.hostname;
+      }
       const stop = watchServerRoute(url, response, this.token, (reason) => {
         if (this.ws !== ws || !this.shouldReconnect || ws.readyState !== ws.OPEN) return;
+        this.routeCache?.clear();
         ws.tunnelFailure = reason;
         ws.terminate();
+      }, (peer) => {
+        if (this.ws === ws && this.connected && peer === ws.directPeer) this.routeCache?.remember(peer);
       });
       if (stop) ws.once('close', stop);
     });
@@ -105,6 +148,7 @@ class TunnelClient {
         tcpResetAck: this.tcpResetAck,
         tunnelType: this.tunnelType,
         localPort: this.localPort,
+        ...(ws.probeHost ? { tcpProbe: true } : {}),
         ...(this.publicPort ? { requestedTcpPort: this.publicPort } : {}),
         clientId: this.clientId,
         publishDomain: this.publishDomain || null,
@@ -132,6 +176,7 @@ class TunnelClient {
 
     this.ws.on('close', (code) => {
       clearTimeout(ws.setupTimer);
+      ws.probe?.destroy();
       if (this.ws !== ws) return;
       clearTimeout(this.serverSilenceTimer);
       this.serverSilenceTimer = null;
@@ -140,6 +185,7 @@ class TunnelClient {
       this._clearRequestStreams(new Error('Tunnel WebSocket closed'));
       this._clearTcpSockets();
       if (code === 4001) {
+        this.routeCache?.clear();
         // Unauthorized — wrong or missing token, don't reconnect
         this.shouldReconnect = false;
         this.onError(Object.assign(new Error('Unauthorized: invalid or missing token'), { code: 'EUNAUTHORIZED' }));
@@ -162,6 +208,7 @@ class TunnelClient {
       if (this.ws !== ws) return;
       this.onDiagnostic(`Tunnel WebSocket error: ${/^[A-Z0-9_]{1,64}$/.test(err.code || '') ? err.code : 'WebSocket error'}`);
       if (/^Unexpected server response: (401|403)$/.test(err.message)) {
+        this.routeCache?.clear();
         this.shouldReconnect = false;
         err.code = 'EUNAUTHORIZED';
       } else if (err.message === 'Unexpected server response: 429') {
@@ -177,6 +224,19 @@ class TunnelClient {
 
   _handleControlMessage(msg) {
     if (!msg || typeof msg !== 'object' || Array.isArray(msg)) return;
+    if (msg.type === MSG.TCP_PROBE) {
+      const ws = this.ws;
+      const port = msg.tcpPort;
+      // Only the original TLS peer, one empty handshake before assignment, never an arbitrary host.
+      if (this.dataTransportSelected || ws.probe || !ws.probeHost || msg.publicHost !== ws.probeHost
+        || !Number.isInteger(port) || port < 30001 || port > 40000 || (this.publicPort && port !== this.publicPort)) return;
+      ws.probePort = port;
+      const probe = ws.probe = net.createConnection({ host: ws.directPeer, port });
+      probe.setTimeout(2000, () => probe.destroy());
+      probe.once('connect', () => { ws.probeConnected = true; probe.destroy(); });
+      probe.once('error', () => probe.destroy());
+      return;
+    }
     if (!this.dataTransportSelected && msg.type !== MSG.TUNNEL_ASSIGNED && msg.type !== MSG.TUNNEL_ERROR && msg.type !== MSG.PING) return;
     if (msg.type === MSG.TUNNEL_ASSIGNED && msg.tunnelType != null && msg.tunnelType !== this.tunnelType) {
       msg = { type: MSG.TUNNEL_ERROR, message: 'Server assigned a different tunnel type.' };
@@ -205,6 +265,9 @@ class TunnelClient {
     switch (msg.type) {
       case MSG.TUNNEL_ASSIGNED:
         clearTimeout(this.ws.setupTimer);
+        this.ws.probe?.destroy();
+        if (this.ws.directPeer && !this.ws.cachedRoute) this.routeCache?.remember(this.ws.directPeer);
+        else if (!this.ws.directPeer) this.routeCache?.clear();
         this.connected = true;
         this._watchServer(this.ws);
         this.reconnectAttempts = 0;
@@ -217,7 +280,9 @@ class TunnelClient {
           publishMode: msg.publishMode || this.publishMode,
           url: msg.url,
           tunnelType: msg.tunnelType,
-          usingFallback: this.useFallback,
+          usingFallback: this.useFallback || Boolean(this.ws.cachedRoute),
+          tcpCheck: this.ws.probe && msg.tcpPort === this.ws.probePort && msg.publicHost === this.ws.probeHost
+            ? (msg.tcpProbeSeen === true && this.ws.probeConnected ? 'passed' : 'failed') : 'unchecked',
           dataTransportVersion: this.dataTransportVersion,
           tcpResetAck: supportsTcpResetAck(this.ws),
         });
@@ -537,6 +602,8 @@ class TunnelClient {
 
   disconnect() {
     this.shouldReconnect = false;
+    this.localCheck?.destroy();
+    this.localCheck = null;
     clearTimeout(this.reconnectTimer);
     this.reconnectTimer = null;
     clearTimeout(this.serverSilenceTimer);
@@ -545,6 +612,7 @@ class TunnelClient {
     this._clearTcpSockets();
     if (this.ws) {
       clearTimeout(this.ws.setupTimer);
+      this.ws.probe?.destroy();
       sendControl(this.ws, { type: MSG.TUNNEL_CLOSE });
       this.ws.close();
     }

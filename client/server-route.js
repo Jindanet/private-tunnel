@@ -1,12 +1,77 @@
 'use strict';
 
-const dns = require('node:dns').promises;
+const dns = require('node:dns');
+const fs = require('node:fs');
 const net = require('node:net');
 const http = require('node:http');
 const https = require('node:https');
 const { randomUUID } = require('node:crypto');
+const { readJson, writePrivate } = require('./startup');
 
 const ORIGIN_HEADER = 'x-ptunnel-origin';
+const ROUTE_TTL = 5 * 60 * 1000;
+const excluded = new net.BlockList();
+for (const [network, bits] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8],
+  ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.0.2.0', 24], ['192.168.0.0', 16],
+  ['198.18.0.0', 15], ['198.51.100.0', 24], ['203.0.113.0', 24], ['224.0.0.0', 3]]) excluded.addSubnet(network, bits);
+excluded.addSubnet('2001:db8::', 32, 'ipv6');
+
+function isPublicPeer(ip) {
+  if (net.isIPv4(ip)) return !excluded.check(ip);
+  return net.isIPv6(ip) && /^[23]/.test(ip) && !excluded.check(ip, 'ipv6');
+}
+
+// Keep the dial address separate from credentials. A cached reconnect never renews itself.
+function createRouteCache(url, filename) {
+  if (url.protocol !== 'wss:' || net.isIP(url.hostname.replace(/^\[|\]$/g, ''))) return;
+  let last;
+  if (filename) {
+    try { last = readJson(filename); } catch { /* A cache miss must not stop a tunnel. */ }
+  }
+  return {
+    remember(address) {
+      if (!net.isIP(address) || address.includes('%')) return;
+      last = { origin: url.origin, address, savedAt: Date.now() };
+      if (filename) {
+        try { writePrivate(filename, JSON.stringify(last)); } catch { /* Read-only profile, use memory. */ }
+      }
+    },
+    clear() {
+      last = null;
+      if (filename) {
+        try { fs.unlinkSync(filename); } catch { /* Cache is optional. */ }
+      }
+    },
+    address() {
+      if (last?.origin !== url.origin || typeof last.address !== 'string' || !net.isIP(last.address)
+        || last.address.includes('%') || !Number.isSafeInteger(last.savedAt)) return;
+      const age = Date.now() - last.savedAt;
+      if (age >= 0 && age < ROUTE_TTL) return last.address;
+    },
+  };
+}
+
+function lookupWithCache(cache, onFallback) {
+  return (hostname, options, done) => {
+    // A stalled OS resolver can outlast the WSS handshake deadline.
+    const deadline = setTimeout(() => finish(Object.assign(new Error('DNS lookup timed out'), { code: 'ETIMEDOUT' })), 2000);
+    let settled = false;
+    function finish(error, result, family) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(deadline);
+      if (!error || !['ENOTFOUND', 'EAI_AGAIN', 'ETIMEDOUT'].includes(error.code)) return done(error, result, family);
+      const address = cache.address();
+      if (!address) return done(error);
+      const version = net.isIP(address);
+      if (options.family && options.family !== version) return done(error);
+      onFallback();
+      if (options.all) done(null, [{ address, family: version }]);
+      else done(null, address, version);
+    }
+    dns.lookup(hostname, options, finish);
+  };
+}
 const originId = (value) => typeof value === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value) ? value : null;
 
 function probeOrigin(serverUrl, token, signal) {
@@ -29,7 +94,7 @@ function probeOrigin(serverUrl, token, signal) {
 
 // Compare the address actually used for the upgrade with the whole DNS answer.
 // Behind Cloudflare a fresh authenticated request identifies the origin instead.
-function watchServerRoute(url, response, token, onChange) {
+function watchServerRoute(url, response, token, onChange, onConfirmed) {
   const hostname = url.hostname.replace(/^\[|\]$/g, '');
   const peer = response.socket.remoteAddress;
   const proxied = Boolean(response.headers['cf-ray']);
@@ -53,10 +118,10 @@ function watchServerRoute(url, response, token, onChange) {
         const origin = await probeOrigin(url, token, controller.signal);
         if (origin && origin !== connectedOrigin) change = origin;
       } else {
-        const answers = await dns.lookup(hostname, { all: true });
-        if (answers.length && !answers.some(({ address: ip, family }) => address.check(ip, family === 6 ? 'ipv6' : 'ipv4'))) {
-          change = 'dns';
-        }
+        const answers = await dns.promises.lookup(hostname, { all: true });
+        if (answers.some(({ address: ip, family }) => address.check(ip, family === 6 ? 'ipv6' : 'ipv4'))) {
+          if (!controller.signal.aborted) onConfirmed?.(peer);
+        } else if (answers.length) change = 'dns';
       }
     } catch {
       // An inconclusive lookup or failed probe breaks the confirmation streak.
@@ -73,4 +138,4 @@ function watchServerRoute(url, response, token, onChange) {
   return () => { clearTimeout(timer); controller.abort(); };
 }
 
-module.exports = { watchServerRoute };
+module.exports = { watchServerRoute, createRouteCache, lookupWithCache, isPublicPeer };

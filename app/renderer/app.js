@@ -22,6 +22,9 @@ const I18N = {
     setupStepConnect: 'Connect to your server', setupStepChoose: 'Choose a website or game', setupStepShare: 'Copy its public address',
     summarySharing: '{count} sharing', summaryNone: 'Nothing shared yet', openWebsite: 'Open website', editConnection: 'Edit connection',
     shareTcpAddress: 'Server address for your TCP app',
+    tcpPassed: 'TCP reached the gateway from this network.',
+    tcpFailed: 'TCP check failed. Check the public port, firewall and network path.',
+    tcpUnchecked: 'Public TCP reachability has not been checked.',
     addTunnel: 'Add service', keepOpen: 'Keep PrivateTunnel and your local app open while sharing.', addStep: 'NEW SHARED SERVICE',
     createTunnelProfile: 'What would you like to share?', createTunnelProfileSub: 'Choose the app, paste its local address, and we will create a public address.',
     serviceType: 'Service type', httpType: 'Website', httpTypeDesc: 'Website, API or webhook (HTTP)',
@@ -104,6 +107,9 @@ const I18N = {
     setupStepConnect: 'เชื่อมต่อเซิร์ฟเวอร์', setupStepChoose: 'เลือกเว็บไซต์หรือเกม', setupStepShare: 'คัดลอกที่อยู่ไปแชร์',
     summarySharing: 'กำลังแชร์ {count} รายการ', summaryNone: 'ยังไม่ได้แชร์', openWebsite: 'เปิดเว็บ', editConnection: 'แก้ไขการเชื่อมต่อ',
     shareTcpAddress: 'ที่อยู่สำหรับเชื่อมต่อแอป TCP',
+    tcpPassed: 'ทดสอบ TCP จากเครือข่ายนี้ถึงเกตเวย์แล้ว',
+    tcpFailed: 'ทดสอบ TCP ไม่ผ่าน ตรวจพอร์ตสาธารณะ ไฟร์วอลล์ และเส้นทางเครือข่าย',
+    tcpUnchecked: 'ยังไม่ได้ตรวจการเข้าถึงพอร์ต TCP จากภายนอก',
     addTunnel: 'เพิ่มรายการ', keepOpen: 'เปิด PrivateTunnel และแอปในเครื่องไว้ตลอดช่วงที่แชร์', addStep: 'เพิ่มรายการแชร์',
     createTunnelProfile: 'ต้องการแชร์อะไร?', createTunnelProfileSub: 'เลือกแอป วางที่อยู่ในเครื่อง แล้วรับที่อยู่สำหรับส่งให้ผู้อื่น',
     serviceType: 'ประเภทบริการ', httpType: 'เว็บไซต์', httpTypeDesc: 'เว็บไซต์, API หรือเว็บฮุก (HTTP)',
@@ -224,8 +230,8 @@ function translateRuntimeText(message) {
   if (keys[raw]) return t(keys[raw]);
   if (/^(Could not reach the server|connect E|WebSocket.*closed|Opening handshake has timed out)/i.test(raw)) return t('unreachableServer');
   if (currentLang === 'th') {
-    const localPort = raw.match(/^Your local app is not running on port (\d+)\. Open it first, then try again\.$/);
-    if (localPort) return 'ยังไม่มีบริการเปิดอยู่ที่พอร์ต ' + localPort[1] + ' กรุณาเปิดเว็บไซต์หรือบริการในเครื่องก่อน แล้วลองอีกครั้ง';
+    const waiting = raw.match(/^Waiting for localhost:(\d+) \(([^)]+)\)\. Retrying automatically\.$/);
+    if (waiting) return 'รอแอปที่พอร์ต ' + waiting[1] + ' (' + waiting[2] + ') เปิดแอปแล้วระบบจะเชื่อมต่อเอง';
     let match = raw.match(/^The host (.+) is available\. PrivateTunnel will remember this host name in the saved tunnel profile\.$/);
     if (match) return 'ที่อยู่ ' + match[1] + ' ใช้งานได้ ระบบจะบันทึกที่อยู่นี้ไว้';
     match = raw.match(/^The host (.+) is already reserved for this client profile and will be reused\.$/);
@@ -512,6 +518,13 @@ function makeCard(tunnel) {
     }));
     share.append(urlText, shareActions);
     address.append(share);
+    if (tunnel.type === 'tcp') {
+      const failed = state.tcpCheck === 'failed';
+      address.append(node('p', failed ? 'url-error' : 'url-none',
+        t(failed ? 'tcpFailed' : state.tcpCheck === 'passed' ? 'tcpPassed' : 'tcpUnchecked')));
+    }
+  } else if (status === 'connecting' && state.error) {
+    address.append(node('p', 'url-none', translateRuntimeText(state.error)));
   } else if (state.error) {
     const error = node('div', 'url-error', translateRuntimeText(state.error));
     error.setAttribute('role', 'alert');
@@ -694,6 +707,7 @@ function onTunnelStatus(payload = {}) {
   const state = stateFor(id);
   const status = ['online', 'stopped', 'error', 'connecting', 'reconnecting'].includes(payload.status) ? payload.status : 'stopped';
   state.status = status;
+  state.tcpCheck = payload.tcpCheck;
   state.url = status === 'online' ? text(payload.url || state.url) : '';
   state.error = payload.error ? text(payload.error) : null;
   refreshCard(id);

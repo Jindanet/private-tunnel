@@ -6,10 +6,63 @@ const dns = require('node:dns').promises;
 const http = require('node:http');
 const { once } = require('node:events');
 const { randomUUID } = require('node:crypto');
-const { watchServerRoute } = require('../client/server-route');
+const { watchServerRoute, createRouteCache, lookupWithCache, isPublicPeer } = require('../client/server-route');
 const TunnelClient = require('../client/tunnel-client');
 const { WebSocketServer } = require('ws');
 const { MSG } = require('../shared/protocol');
+
+test('only public peers can receive an automated TCP check', () => {
+  for (const ip of ['127.0.0.1','::1','::ffff:127.0.0.1','10.5.0.1','192.168.1.5','172.22.0.2',
+    '100.80.0.42','169.254.169.254','fe80::1','fc00::2','192.0.2.1','2001:db8::42','not-an-ip']) {
+    assert.equal(isPublicPeer(ip), false, ip);
+  }
+  assert.ok(isPublicPeer('1.1.1.1'));
+  assert.ok(isPublicPeer('2606:4700:4700::1111'));
+});
+
+test('only DNS failures can use the last known WSS peer, within five minutes and on the same origin', async (t) => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const file = path.join(require('node:os').tmpdir(), 'ptunnel-' + randomUUID() + '.route');
+  t.after(() => fs.rmSync(file, { force: true }));
+  const url = new URL('wss://gateway.example.test:8443/custom?private=never-save');
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const cache = createRouteCache(url, file);
+  assert.equal(cache.address(), undefined);
+  assert.equal(createRouteCache(new URL('ws://localhost:8443')), undefined);
+  assert.equal(createRouteCache(new URL('wss://[::1]')), undefined);
+  cache.remember('192.0.2.12');
+  assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /custom|never-save/);
+  assert.equal(createRouteCache(new URL('wss://other.example.test:8443'), file).address(), undefined);
+  assert.equal(createRouteCache(new URL('wss://gateway.example.test'), file).address(), undefined);
+  const resumed = createRouteCache(url, file);
+  let fallback = 0, code;
+  t.mock.method(require('node:dns'), 'lookup', (_host, _options, done) => {
+    if (code) done(Object.assign(new Error(code), { code }));
+    else done(null, '192.0.2.13', 4);
+  });
+  const lookup = (options = {}) => new Promise((resolve, reject) => {
+    lookupWithCache(resumed, () => fallback++)(url.hostname, options,
+      (error, ...args) => error ? reject(error) : resolve(args));
+  });
+  assert.deepEqual(await lookup(), ['192.0.2.13', 4]);
+  code = 'EACCES';
+  await assert.rejects(lookup(), { code });
+  code = 'ENOTFOUND';
+  await assert.rejects(lookup({ family: 6 }), { code });
+  assert.deepEqual(await lookup(), ['192.0.2.12', 4]);
+  now += 299999;
+  code = 'EAI_AGAIN';
+  assert.deepEqual(await lookup({ all: true }), [[{ address: '192.0.2.12', family: 4 }]]);
+  now++;
+  await assert.rejects(lookup(), { code });
+  assert.equal(fallback, 2);
+  fs.writeFileSync(file, '{broken');
+  assert.equal(createRouteCache(url, file).address(), undefined);
+  cache.clear();
+  assert.ok(!fs.existsSync(file));
+});
 
 function routeClock(t) {
   const nativeTimeout = global.setTimeout;
@@ -23,6 +76,19 @@ function routeClock(t) {
   });
   return () => { assert.ok(advance); return advance(); };
 }
+
+test('a delayed DNS answer cannot start a second connection after the lookup deadline', (t) => {
+  let timedOut, reply;
+  const results = [];
+  t.mock.method(global, 'setTimeout', callback => { timedOut = callback; });
+  t.mock.method(require('node:dns'), 'lookup', (_host, _options, done) => { reply = done; });
+  const cache = createRouteCache(new URL('wss://gateway.example.test'));
+  cache.remember('192.0.2.1');
+  lookupWithCache(cache, () => {})('gateway.example.test', {}, (...args) => results.push(args));
+  timedOut();
+  reply(null, '192.0.2.2', 4);
+  assert.deepEqual(results, [[null, '192.0.2.1', 4]]);
+});
 
 test('direct DNS checks require two consecutive misses and preserve a listed peer in any address order', async (t) => {
   const tick = routeClock(t);

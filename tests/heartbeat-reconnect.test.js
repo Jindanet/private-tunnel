@@ -177,6 +177,87 @@ function clientFixture(random = 0.5, netOverride = null, options = {}) {
   return { time, client, errors };
 }
 
+test('waiting for the local app never publishes early and stop cancels both pending and in-flight checks', () => {
+  const attempts = [], waiting = [];
+  const fixture = () => clientFixture(0.5, { createConnection() {
+    const sock = Object.assign(new EventEmitter(), {
+      setTimeout(ms, callback) { this.timeout = callback; }, destroy() { this.destroyed = true; },
+    });
+    attempts.push(sock);
+    return sock;
+  } }, { onWaiting: (...args) => waiting.push(args) });
+  const { client, time } = fixture();
+  client.connect();
+  client.connect();
+  assert.equal(attempts.length, 1);
+  attempts[0].emit('error', Object.assign(new Error(), { code: 'ECONNREFUSED' }));
+  assert.equal(client.ws, null);
+  assert.deepEqual(waiting, [['localhost:3000', 'ECONNREFUSED']]);
+  time.fire(client.reconnectTimer);
+  attempts[1].timeout();
+  assert.equal(waiting.length, 1, 'do not spam users during an outage');
+  time.fire(client.reconnectTimer);
+  attempts[2].emit('connect');
+  assert.ok(attempts[2].destroyed);
+  assert.ok(client.ws);
+  client.disconnect();
+  for (const pending of [true, false]) {
+    const f = fixture();
+    f.client.connect();
+    const check = attempts.at(-1);
+    if (pending) check.timeout();
+    f.client.disconnect();
+    check.emit('connect');
+    assert.equal(f.client.ws, null);
+    assert.equal(f.time.timeouts.size, 0);
+    assert.ok(check.destroyed);
+  }
+});
+
+test('a TCP reachability check can only dial the authenticated gateway once before assignment', () => {
+  const calls = [], online = [];
+  const { client } = clientFixture(0.5, { createConnection(options) {
+    calls.push({ ...options });
+    return Object.assign(new EventEmitter(), { setTimeout() {}, destroy() { this.destroyed = true; } });
+  } }, { serverUrl: 'wss://gateway.example.test', tunnelType: 'tcp', publicPort: 30001,
+    onConnected: info => online.push(info) });
+  client.connect();
+  const ws = client.ws;
+  ws.emit('upgrade', { headers: {}, socket: { authorized: true, remoteAddress: '8.8.8.8' } });
+  ws.open();
+  assert.equal(ws.sent[0].tcpProbe, true);
+  const check = { type: MSG.TCP_PROBE, publicHost: 'gateway.example.test', tcpPort: 30001 };
+  for (const invalid of [{ publicHost: 'other.test' }, { tcpPort: 30002 }, { tcpPort: 22 }, { tcpPort: '30001' }]) {
+    ws.control({ ...check, ...invalid });
+  }
+  assert.equal(calls.length, 0);
+  ws.control(check);
+  ws.control(check);
+  ws.probe.emit('connect');
+  ws.control({ ...check, type: MSG.TUNNEL_ASSIGNED, tunnelType: 'tcp', tcpPortReserved: true, tcpProbeSeen: true });
+  ws.control(check);
+  assert.deepEqual(calls, [{ host: '8.8.8.8', port: 30001 }]);
+  assert.equal(online[0].tcpCheck, 'passed');
+  assert.equal(client.tcpSockets.size, 0);
+  assert.ok(ws.probe.destroyed);
+  client.disconnect();
+});
+
+test('only a verified and assigned direct WSS route is saved, and revocation removes it', () => {
+  for (const [authorized, proxy, expected] of [[false, false, false], [true, true, false], [true, false, true]]) {
+    const { client } = clientFixture(0.5, null, { serverUrl: 'wss://gateway.example.test' });
+    client.connect();
+    const ws = client.ws;
+    ws.emit('upgrade', { headers: proxy ? { 'cf-ray': 'test' } : {}, socket: { authorized, remoteAddress: '192.0.2.5' } });
+    ws.open();
+    assert.equal(client.routeCache.address(), undefined);
+    ws.control({ type: MSG.TUNNEL_ASSIGNED, tunnelType: 'http' });
+    assert.equal(client.routeCache.address(), expected ? '192.0.2.5' : undefined);
+    ws.close(4001);
+    assert.equal(client.routeCache.address(), undefined);
+  }
+});
+
 test('a healthy local TCP stream survives ten virtual idle minutes and accepts subsequent bytes', () => {
   let time, stream;
   const f = clientFixture(0.5, { createConnection() {

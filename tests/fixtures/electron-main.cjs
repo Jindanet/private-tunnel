@@ -36,7 +36,7 @@ require('../../app/main');
   const secureStorage = safeStorage.isEncryptionAvailable()
     && (process.platform !== 'linux' || ['gnome_libsecret','kwallet','kwallet5','kwallet6'].includes(safeStorage.getSelectedStorageBackend()));
   assert.equal(result.profile.ok,secureStorage);
-  if (secureStorage) assert.match(result.started.error,/Your local app is not running/);
+  if (secureStorage) assert.equal(result.started.ok,true, 'A stopped local app should wait for startup');
   else {
     assert.match(result.profile.errors.token,/credential storage|keyring/i);
     assert.match(result.started.error,/server profile first/i);
