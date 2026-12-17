@@ -81,6 +81,10 @@ function readRegistry(filePath, fileSystem) {
   let data;
   try { data = JSON.parse(raw); }
   catch { throw new Error('Client access key registry is invalid. Restore a valid registry before starting.'); }
+  return validateRegistry(data);
+}
+
+function validateRegistry(data) {
   const allowedFields = ['id', 'name', 'tokenHash', 'createdAt', 'rotatedAt', 'revokedAt', 'type', 'visitorTokenHash', 'visitorAuth', 'tcpPorts', 'tcpPortMode'];
   const ids = new Set();
   if (!data || typeof data !== 'object' || Array.isArray(data) || data.version !== 1
@@ -107,13 +111,20 @@ function readRegistry(filePath, fileSystem) {
 
 // One store owns the registry in one server process. Only successful atomic writes
 // replace the authenticated in-memory state; callers never receive stored hashes.
-function createAccessKeyStore({ filePath, dataDir, fileSystem = fs, tcpAllowedPorts, tcpBindHost, getTcpBindings = () => [] } = {}) {
+function createAccessKeyStore({ filePath, dataDir, fileSystem = fs, tcpAllowedPorts, tcpBindHost, getTcpBindings = () => [], replica = false,
+  onRegistryChange } = {}) {
   const registryPath = path.resolve(filePath || path.join(dataDir || process.env.DATA_DIR || path.join(__dirname, '..', 'data'), 'client-keys.json'));
-  let keys = readRegistry(registryPath, fileSystem);
+  let keys = replica ? [] : readRegistry(registryPath, fileSystem);
   let tcpPortOwners = indexTcpPorts(keys);
   const allowedRanges = parseTcpAllowedPorts(tcpAllowedPorts);
   const allowedPortList = allowedRanges.map(([lo, hi]) => lo === hi ? String(lo) : lo + '–' + hi).join(', ');
   let mutationQueue = Promise.resolve();
+
+  // Only an explicitly configured sync publisher receives desktop verifiers.
+  function publish() {
+    onRegistryChange?.({ version: 1, keys: keys.filter(key => key.type !== 'device').map(key => ({ ...publicKey(key), tokenHash: key.tokenHash })) });
+  }
+  publish();
 
   function persist(nextKeys) {
     const nextOwners = indexTcpPorts(nextKeys);
@@ -136,6 +147,7 @@ function createAccessKeyStore({ filePath, dataDir, fileSystem = fs, tcpAllowedPo
     }
     keys = nextKeys;
     tcpPortOwners = nextOwners;
+    publish();
   }
 
   function mutate(operation) {
@@ -341,6 +353,23 @@ function createAccessKeyStore({ filePath, dataDir, fileSystem = fs, tcpAllowedPo
     const key = keys.find((item) => item.id === id);
     return key && !key.revokedAt ? (key.tcpPorts ?? null) : [];
   }
+
+  if (replica) return {
+    authenticate, getTcpPorts, getTcpPortOwner: (port) => tcpPortOwners.get(port),
+    replace(registry) {
+      const next = validateRegistry(registry);
+      if (next.some(key => key.type === 'device')) throw new Error('Device keys cannot be replicated.');
+      const owners = indexTcpPorts(next);
+      const byId = new Map(next.map(key => [key.id, key]));
+      const invalid = new Set(keys.filter(key => {
+        const updated = byId.get(key.id);
+        return !updated || updated.revokedAt || updated.tokenHash !== key.tokenHash;
+      }).map(key => key.id));
+      keys = next;
+      tcpPortOwners = owners;
+      return invalid;
+    },
+  };
 
   return { list: () => keys.map(publicKey), issue, revoke, releaseRevokedTcpPorts, rotate, authenticate, authenticateVisitor, authorizeVisitor,
     setVisitorAuth, setTcpPortPolicy, setTcpPortCount: (id, tcpPortCount) => setTcpPortPolicy(id, { tcpPortCount }),

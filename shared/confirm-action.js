@@ -4,6 +4,7 @@
 // go into SweetAlert's HTML-capable button options. Names are always plain text.
 (() => {
   const actions = {
+    region: ['Remove server', 'นำเซิร์ฟเวอร์ออก', 'This stops key sync. Remove its IP from the shared DNS records and stop the server too.', 'ระบบจะหยุดซิงก์คีย์ ให้นำ IP ออกจาก DNS ที่ใช้ร่วมกันและหยุดเซิร์ฟเวอร์ด้วย'],
     rotate: ['Rotate key', 'เปลี่ยนคีย์', 'The current key stops working immediately. Connected apps disconnect and need the replacement key.', 'คีย์เดิมจะใช้ไม่ได้ทันที แอปที่เชื่อมอยู่จะหลุดและต้องใส่คีย์ใหม่'],
     rotateDevice: ['Rotate device credentials', 'เปลี่ยนรหัสอุปกรณ์', 'The device disconnects. Both its connection key and visitor password are replaced.', 'อุปกรณ์จะหลุด ทั้งคีย์เชื่อมต่อและรหัสผ่านผู้เข้าชมจะถูกเปลี่ยน'],
     revoke: ['Revoke key', 'เพิกถอนคีย์', 'All apps using this key disconnect. Revocation is permanent.', 'ทุกแอปที่ใช้คีย์นี้จะหลุด การเพิกถอนมีผลถาวร'],

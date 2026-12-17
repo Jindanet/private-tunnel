@@ -74,6 +74,66 @@ function lookupWithCache(cache, onFallback) {
 }
 const originId = (value) => typeof value === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value) ? value : null;
 
+// Race only addresses from the user's own WSS hostname. No credentials, redirects
+// or publisher-supplied dial addresses. The winning address still needs valid TLS on upgrade.
+function createRegionRoute(url, { cache, publishDomain, avoid, tunnelType, publicPort, blocked } = {}) {
+  if (url.protocol !== 'wss:' || url.pathname !== '/_private-tunnel/auto') return;
+  const controller = new AbortController();
+  const route = { lookup, stop: () => controller.abort() };
+  function probe({ address, family }) {
+    const started = performance.now();
+    return new Promise((resolve, reject) => {
+      const req = https.request({
+        hostname: url.hostname, port: url.port || 443, path: url.pathname, method: 'HEAD',
+        headers: tunnelType === 'tcp' ? { 'X-PTunnel-TCP': publicPort || 'any' } : {},
+        family, lookup: (_host, _opts, cb) => process.nextTick(cb, null, address, family),
+        agent: false, rejectUnauthorized: true, signal: controller.signal,
+      }, res => {
+        res.resume();
+        const name = res.headers['x-ptunnel-region'];
+        if (res.statusCode !== 204 || res.headers['cf-ray'] || typeof name !== 'string'
+          || name.length > 253 || !/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(name)
+          || (publishDomain && name !== publishDomain)) return reject(res.statusCode);
+        const priority = Number(res.headers['x-ptunnel-priority'] || 0);
+        if (![0,1,2].includes(priority)) return reject(503);
+        const result = { address, family, name, ms: Math.round(performance.now() - started) };
+        // Give preferred tiers a head start, without waiting on a dead machine.
+        const delay = priority * 400 + (address === avoid?.address ? 1200 : 0);
+        if (!delay) return resolve(result);
+        const timer = setTimeout(resolve, delay, result);
+        controller.signal.addEventListener('abort', () => { clearTimeout(timer); reject(503); }, { once: true });
+      });
+      req.on('error', reject);
+      req.end();
+    });
+  }
+  function lookup(hostname, options, done) {
+    const resolve = lookupWithCache(cache || { address: () => undefined }, () => { route.cached = true; });
+    resolve(hostname, { ...options, all: true }, async (error, answers) => {
+      if (error || controller.signal.aborted) return done(error || new Error('Region lookup cancelled.'));
+      const entries = [...new Map(answers.map(peer => [peer.address, peer])).values()]
+        .filter(peer => !(blocked?.get(peer.address) > Date.now())).slice(0, 6);
+      const timer = setTimeout(route.stop, 3500);
+      try {
+        route.selected = await Promise.any(entries.map(probe));
+      } catch (err) {
+        const limited = err.errors?.includes(429);
+        const reason = tunnelType === 'tcp' ? 'No matching TCP region is ready. Check DNS, TLS, firewall and REGION_TCP_ALLOWED_PORTS.'
+          : 'No matching region is ready. Check DNS, TLS and the publish domain.';
+        return done(Object.assign(new Error(limited ? 'Regional checks rate limited.' : reason),
+          { code: limited ? 'ERATELIMIT' : 'EHOSTUNREACH' }));
+      } finally {
+        clearTimeout(timer);
+        route.stop();
+      }
+      const { address, family } = route.selected;
+      if (options.all) done(null, [{ address, family }]);
+      else done(null, address, family);
+    });
+  }
+  return route;
+}
+
 function probeOrigin(serverUrl, token, signal) {
   const url = new URL(serverUrl);
   url.protocol = url.protocol === 'wss:' ? 'https:' : 'http:';
@@ -138,4 +198,4 @@ function watchServerRoute(url, response, token, onChange, onConfirmed) {
   return () => { clearTimeout(timer); controller.abort(); };
 }
 
-module.exports = { watchServerRoute, createRouteCache, lookupWithCache, isPublicPeer };
+module.exports = { watchServerRoute, createRouteCache, lookupWithCache, isPublicPeer, createRegionRoute };

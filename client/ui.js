@@ -157,12 +157,12 @@ class TunnelUI {
     return 'TCP reachability not checked · ยังไม่ได้ตรวจจากภายนอก';
   }
 
-  setConnected(url, localTarget, tunnelType, usingFallback = false, tcpCheck) {
+  setConnected(url, localTarget, tunnelType, usingFallback = false, tcpCheck, region) {
     if (this.stopped) return;
     this.status = 'online'; this.url = clean(url);
     this.localTarget = clean(localTarget); this.tunnelType = tunnelType === 'tcp' ? 'tcp' : 'http';
     this.error = '';
-    this.hint = [usingFallback && 'Using fallback route',
+    this.hint = [region && `${region.name} · ${region.ms} ms`, usingFallback && 'Using fallback route',
       this.tunnelType === 'tcp' && TunnelUI.tcpCheckText(tcpCheck)].filter(Boolean).join(' · ');
     this.update(() => {
       this.line('ONLINE · กำลังแชร์', 32); this.line('Public address:', 32);

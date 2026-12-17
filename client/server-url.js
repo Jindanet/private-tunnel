@@ -34,6 +34,9 @@ function requireSecureServerWebSocketUrl(value, fallbackIp) {
     error.code = 'EINSECURETRANSPORT';
     throw error;
   }
+  if (url.pathname === '/_private-tunnel/auto' && (fallbackIp !== undefined || url.protocol !== 'wss:' || isIP(url.hostname.replace(/^\[|\]$/g, '')))) {
+    throw new Error('Automatic regions require a WSS hostname and handle fallback automatically. Remove --fallback-ip.');
+  }
   if (fallbackIp !== undefined && (url.protocol !== 'wss:' || isIP(url.hostname.replace(/^\[|\]$/g, ''))
     || typeof fallbackIp !== 'string' || !isIP(fallbackIp) || fallbackIp.includes('%'))) {
     throw new Error('A fallback IP requires a WSS server hostname and a plain IPv4 or IPv6 address.');

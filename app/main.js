@@ -6,6 +6,7 @@ const { pathToFileURL } = require('node:url');
 const { getExternalWebUrl, validateTunnelInput } = require('./security');
 const WebSocket = require('ws');
 const { normalizeServerWebSocketUrl, requireSecureServerWebSocketUrl } = require('../client/server-url');
+const { createRegionRoute } = require('../client/server-route');
 const { createCredentialStore } = require('./credential-store');
 const { createStartupManager } = require('../client/startup');
 const { MSG, sendControl, parsePublicTcpPort } = require('../shared/protocol');
@@ -54,7 +55,7 @@ function pollBootServices() {
       if (bootActions.has(tunnel.id)) continue;
       const entry = entries.find((item) => item.clientId === tunnel.clientId);
       if (entry) mainWindow?.webContents.send('tunnel-status', { id: tunnel.id, status: entry.installed ? entry.status : 'error',
-        url: entry.url, tcpCheck: entry.tcpCheck, error: entry.installed ? entry.error : 'Boot service files are missing. Turn startup off, then on to reinstall.' });
+        url: entry.url, tcpCheck: entry.tcpCheck, region: entry.region, error: entry.installed ? entry.error : 'Boot service files are missing. Turn startup off, then on to reinstall.' });
     }
   } catch { /* The startup controls report manifest errors when used. */ }
   startupPoll = setTimeout(pollBootServices, 3000);
@@ -147,9 +148,13 @@ async function checkTunnelConfigWithServer({
       resolve(payload);
     };
 
-    const ws = new WebSocket(buildAuthenticatedWebSocketUrl(serverUrl), {
+    const url = buildAuthenticatedWebSocketUrl(serverUrl);
+    const region = createRegionRoute(new URL(url), { publishDomain, tunnelType: type, publicPort: requestedTcpPort });
+    const ws = new WebSocket(url, {
+      ...(region && { lookup: region.lookup }),
       headers: { Authorization: `Bearer ${token}` }, rejectUnauthorized: true, handshakeTimeout: 10000, maxPayload: 1024 * 1024,
     });
+    if (region) ws.once('close', region.stop);
     const timeout = setTimeout(() => {
       finish({
         available: false,
@@ -346,7 +351,7 @@ handleTrusted('get-config', () => ({
   tunnels: config.tunnels.map((tunnel) => {
     let entry;
     try { entry = bootEntry(tunnel); } catch { /* Keep ordinary profiles editable. */ }
-    return { ...tunnel, startup: Boolean(entry), startupState: entry ? { status: entry.status, url: entry.url, tcpCheck: entry.tcpCheck, error: entry.error } : null };
+    return { ...tunnel, startup: Boolean(entry), startupState: entry ? { status: entry.status, url: entry.url, tcpCheck: entry.tcpCheck, region: entry.region, error: entry.error } : null };
   }),
   configPath: CONFIG_PATH,
   credentialStorageError,
@@ -502,9 +507,9 @@ handleTrusted('start-tunnel', async (_, id) => {
       mainWindow?.webContents.send('tunnel-status', { id, status: 'connecting', url: '',
         error: `Waiting for ${target} (${reason}). Retrying automatically.` });
     },
-    onConnected: ({ url, tcpCheck }) => {
+    onConnected: ({ url, tcpCheck, region }) => {
       if (tunnelInstances.get(id) !== client) return;
-      mainWindow?.webContents.send('tunnel-status', { id, status: 'online', url, tcpCheck });
+      mainWindow?.webContents.send('tunnel-status', { id, status: 'online', url, tcpCheck, region });
     },
     onDisconnected: (info) => {
       if (tunnelInstances.get(id) !== client) return;

@@ -518,6 +518,7 @@ function makeCard(tunnel) {
     }));
     share.append(urlText, shareActions);
     address.append(share);
+    if (state.region) address.append(node('p', 'url-none', `${state.region.name} · ${state.region.ms} ms`));
     if (tunnel.type === 'tcp') {
       const failed = state.tcpCheck === 'failed';
       address.append(node('p', failed ? 'url-error' : 'url-none',
@@ -708,6 +709,7 @@ function onTunnelStatus(payload = {}) {
   const status = ['online', 'stopped', 'error', 'connecting', 'reconnecting'].includes(payload.status) ? payload.status : 'stopped';
   state.status = status;
   state.tcpCheck = payload.tcpCheck;
+  state.region = payload.region;
   state.url = status === 'online' ? text(payload.url || state.url) : '';
   state.error = payload.error ? text(payload.error) : null;
   refreshCard(id);

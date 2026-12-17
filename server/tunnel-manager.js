@@ -13,6 +13,10 @@ const { createTcpVisitorFilter } = require('./tcp-access');
 const { parseTcpAllowedPorts, publicTcpPorts } = require('./tcp-ports');
 const { isDeviceBridge } = require('./device-bridge');
 
+function regionUnavailable(message) {
+  return Object.assign(new Error(message), { code: 'EREGIONTCP' });
+}
+
 class TunnelManager {
   constructor(runtimeConfig, accessKeyStore) {
     this.runtimeConfig = runtimeConfig || {};
@@ -53,7 +57,7 @@ class TunnelManager {
       console.error('[TunnelManager] Control error:', message);
       if (!closed && ws.readyState === ws.OPEN) {
         sendControl(ws, { type: MSG.TUNNEL_ERROR, message,
-          ...(error?.code === 'ETUNNELBUSY' ? { code: 'ETUNNELBUSY' } : {}) });
+          ...(['ETUNNELBUSY', 'EREGIONTCP'].includes(error?.code) ? { code: error.code } : {}) });
       }
     };
     const setTunnelKey = (tunnelKey) => {
@@ -154,6 +158,7 @@ class TunnelManager {
   async _handleControlMessage(ws, msg, currentTunnelKey, clientIp, setTunnelKey) {
     if (msg.type === MSG.TUNNEL_OPEN || msg.type === MSG.TUNNEL_CHECK) {
       msg = { ...msg, clientId: bindClientIdentity(ws.tunnelPrincipal, msg.clientId) };
+      if (ws.regionDomain && !msg.publishDomain) msg.publishDomain = ws.regionDomain;
     }
     if (currentTunnelKey && this.tunnels.get(currentTunnelKey)?.ws !== ws) {
       currentTunnelKey = null;
@@ -213,7 +218,7 @@ class TunnelManager {
 
       case MSG.TUNNEL_CHECK: {
         const startTime = Date.now();
-        const preview = await this.previewTunnelRequest(msg, ws.tunnelPrincipal);
+        const preview = await this.previewTunnelRequest(msg, ws.tunnelPrincipal, ws.regionDomain);
         if (ws.readyState !== ws.OPEN) return;
         const duration = Date.now() - startTime;
         if (duration > 3000) {
@@ -393,6 +398,9 @@ class TunnelManager {
   }
 
   async _openTcpTunnel(ws, msg, clientIp, clientRecord, setTunnelKey) {
+    if (ws.regionDomain && (msg.tcpProbe !== true || !this.allowTcpVisitor(clientIp))) {
+      throw regionUnavailable('Regional TCP requires a public, direct WSS connection from an allowed network.');
+    }
     const domainChoice = this._resolvePublishDomainChoice(msg.publishDomain, null, clientRecord, 'tcp');
     if (domainChoice.error) {
       sendControl(ws, { type: MSG.TUNNEL_ERROR, message: domainChoice.error });
@@ -437,7 +445,27 @@ class TunnelManager {
       throw error;
     }
 
-    if (msg.clientId) {
+    let tcpProbeSeen;
+    if (msg.tcpProbe === true && ws.readyState === ws.OPEN && this.tunnels.get(tunnelKey) === tunnel
+      && tunnel.publicHost === (ws.regionDomain || this.runtimeConfig.primaryDomain) && this.allowTcpVisitor(clientIp)
+      && tcpPort >= 30001 && tcpPort <= 40000) {
+      // While unpublished, consume a single empty connection from the authenticated client's network.
+      tcpProbeSeen = await new Promise((resolve) => {
+        const timer = setTimeout(() => tunnel.finishProbe(false), 2500);
+        tunnel.finishProbe = (seen) => {
+          clearTimeout(timer);
+          delete tunnel.finishProbe;
+          resolve(seen);
+        };
+        if (!sendControl(ws, { type: MSG.TCP_PROBE, tcpPort, publicHost: tunnel.publicHost })) tunnel.finishProbe(false);
+      });
+    }
+    if (ws.regionDomain && tcpProbeSeen !== true && ws.readyState === ws.OPEN) {
+      this._removeTunnel(tunnelKey, tunnel);
+      setTunnelKey(null);
+      throw regionUnavailable(`TCP check failed on ${ws.regionDomain}:${tcpPort}. Check firewall, NAT and visitor policy.`);
+    }
+    if (msg.clientId && ws.readyState === ws.OPEN && this.tunnels.get(tunnelKey) === tunnel) {
       try {
         await saveMapping(msg.clientId, {
           subdomain: label,
@@ -453,27 +481,11 @@ class TunnelManager {
       }
     }
 
-    let tcpProbeSeen;
-    if (msg.tcpProbe === true && ws.readyState === ws.OPEN && this.tunnels.get(tunnelKey) === tunnel
-      && tunnel.publicHost === this.runtimeConfig.primaryDomain && this.allowTcpVisitor(clientIp)
-      && tcpPort >= 30001 && tcpPort <= 40000) {
-      // While unpublished, consume a single empty connection from the authenticated client's network.
-      tcpProbeSeen = await new Promise((resolve) => {
-        const timer = setTimeout(() => tunnel.finishProbe(false), 2500);
-        tunnel.finishProbe = (seen) => {
-          clearTimeout(timer);
-          delete tunnel.finishProbe;
-          resolve(seen);
-        };
-        if (!sendControl(ws, { type: MSG.TCP_PROBE, tcpPort, publicHost: tunnel.publicHost })) tunnel.finishProbe(false);
-      });
-    }
     if (ws.readyState !== ws.OPEN || this.tunnels.get(tunnelKey) !== tunnel) {
       this._removeTunnel(tunnelKey, tunnel);
       setTunnelKey(null);
       return;
     }
-
     const assigned = sendControl(ws, {
       type: MSG.TUNNEL_ASSIGNED,
       dataTransportVersion: tunnel.dataTransportVersion,
@@ -669,14 +681,17 @@ class TunnelManager {
     return Boolean(savedHost && (!clientId || savedHost.client_id !== clientId));
   }
 
-  _resolveTcpPorts(principal, requestedPort) {
+  _resolveTcpPorts(principal, requestedPort, region) {
     const keyId = principal?.kind === 'client-key' ? principal.id : null;
-    const allowed = (port) => this.tcpPortRanges.some(([first, last]) => first <= port && port <= last);
+    const ranges = region ? this.runtimeConfig.regionTcpRanges : this.tcpPortRanges;
+    const allowed = (port) => ranges.some(([first, last]) => first <= port && port <= last);
     const reserved = keyId ? this.accessKeyStore?.getTcpPorts(keyId) : null;
+    if (region && !ranges.length) throw regionUnavailable('Regional TCP is disabled on this server.');
     if (requestedPort != null) {
       if (!Number.isInteger(requestedPort) || requestedPort < 1024 || requestedPort > 65535) {
         throw new Error('Public TCP port must be a whole number from 1024 to 65535.');
       }
+      if (region && reserved?.includes(requestedPort) && !allowed(requestedPort)) throw regionUnavailable('Reserved port is unavailable here.');
       if (!reserved?.includes(requestedPort) || !allowed(requestedPort)) {
         throw new Error('This public TCP port is not reserved for your access key.');
       }
@@ -685,11 +700,12 @@ class TunnelManager {
     if (!reserved) return null;
     if (!reserved.length) throw new Error('Public TCP tunnels are disabled for this access key.');
     const candidates = reserved.filter(allowed);
+    if (region && !candidates.length) throw regionUnavailable('No reserved TCP port is available here.');
     if (!candidates.length) throw new Error('No reserved ports are in the server TCP port policy.');
     return candidates;
   }
 
-  async previewTunnelRequest(msg, principal) {
+  async previewTunnelRequest(msg, principal, region) {
     const tunnelType = msg.tunnelType === 'tcp' ? 'tcp' : 'http';
 
     if (tunnelType === 'tcp') {
@@ -702,7 +718,7 @@ class TunnelManager {
         };
       }
 
-      const reserved = this._resolveTcpPorts(principal, msg.requestedTcpPort);
+      const reserved = this._resolveTcpPorts(principal, msg.requestedTcpPort, region);
       const reservedPort = reserved?.length === 1 ? reserved[0] : null;
       return {
         available: true,
@@ -946,7 +962,7 @@ class TunnelManager {
   _startTcpServer(ws, tunnel, requestedPort) {
     const principal = ws.tunnelPrincipal;
     const keyId = principal?.kind === 'client-key' ? principal.id : null;
-    const reserved = this._resolveTcpPorts(principal, requestedPort);
+    const reserved = this._resolveTcpPorts(principal, requestedPort, ws.regionDomain);
     const fixedPort = reserved?.length === 1 ? reserved[0] : null;
     const modern = getTransportVersion(ws) === DATA_TRANSPORT_VERSION;
     const server = net.createServer({allowHalfOpen: modern}, (sock) => {
@@ -1009,7 +1025,8 @@ class TunnelManager {
       let allocatedPort = null;
       let candidatePort = null;
       let retry = null;
-      const ports = reserved ? reserved[Symbol.iterator]() : publicTcpPorts(this.tcpPortRanges);
+      const ranges = ws.regionDomain ? this.runtimeConfig.regionTcpRanges : this.tcpPortRanges;
+      const ports = reserved ? reserved[Symbol.iterator]() : publicTcpPorts(ranges);
       const finish = (error, port) => {
         if (settled) return;
         settled = true;
@@ -1045,6 +1062,7 @@ class TunnelManager {
           if (error.code === 'EADDRINUSE' || error.code === 'EACCES') {
             if (fixedPort) {
               const busy = new Error(`Reserved public TCP port ${fixedPort} is unavailable.`);
+              if (ws.regionDomain) busy.code = 'EREGIONTCP';
               const owner = this.tunnels.get(`tcp:${fixedPort}`);
               if (error.code === 'EADDRINUSE' && keyId && owner?.ws.tunnelPrincipal?.id === keyId
                 && owner.clientId === tunnel.clientId) busy.code = 'ETUNNELBUSY';
@@ -1085,6 +1103,7 @@ class TunnelManager {
           next = ports.next();
         }
         if (next.done) {
+          if (ws.regionDomain) { finish(regionUnavailable('No public TCP ports are available here.')); return; }
           finish(new Error(reserved ? 'No reserved public TCP port is available for this access key.'
             : 'No public TCP port is available in TCP_ALLOWED_PORTS. Allocation order: 30000-40000, 40001-65535, 1024-29999. Open firewall/NAT rules and configure TCP_ALLOWED_PORTS before using additional ports.'));
           return;

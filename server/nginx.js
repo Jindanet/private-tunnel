@@ -30,7 +30,7 @@ function tlsServer(names, certificateName, locations) {
   return [
     'server {',
     '    listen 443 ssl;',
-    '    http2 on; # Nginx 1.25.1+; remove this line on older installations.',
+    '    # http2 on; # Optional on Nginx 1.25.1+.',
     `    server_name ${names.join(' ')};`,
     `    ssl_certificate /REPLACE_WITH_CERT_DIRECTORY/${certificateName}/fullchain.pem;`,
     `    ssl_certificate_key /REPLACE_WITH_CERT_DIRECTORY/${certificateName}/privkey.pem;`,
@@ -63,7 +63,11 @@ function buildNginxConfig(runtimeConfig = {}, routes = {}, ports = {}) {
     if (entry.allowSubdomain) names.push(`*.${domain}`);
     if (names.length) publishEntries.push({ domain, names });
   }
-  const redirects = [primaryDomain, ...publishEntries.flatMap((entry) => entry.names)];
+  const region = runtimeConfig.regionHost;
+  if (region && (!isValidDomain(region) || normalizeDomain(region) !== region || region === primaryDomain || seen.has(region))) {
+    throw new TypeError('Invalid regional host');
+  }
+  const redirects = [primaryDomain, ...(region ? [region] : []), ...publishEntries.flatMap((entry) => entry.names)];
   const denyControl = [
     `    location = ${resolvedRoutes.controlRoot} { return 404; }`,
     `    location ^~ ${resolvedRoutes.controlRoot}/ { return 404; }`,
@@ -99,6 +103,10 @@ function buildNginxConfig(runtimeConfig = {}, routes = {}, ports = {}) {
     '',
     '# Exact admin host only. Wildcards always use a separate publish block.',
     tlsServer([primaryDomain], primaryDomain, adminLocations),
+    ...(region ? ['', tlsServer([region], region, [
+      proxyLocation('= /_private-tunnel/auto', wsPort, { websocket: true }),
+      '    location / { return 404; }',
+    ])] : []),
     ...publishEntries.map(({ domain, names }) => [
       '',
       '# Publish host: control paths are reserved and rejected on this host.',

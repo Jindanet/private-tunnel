@@ -6,6 +6,8 @@ The server is the public entry point. Keep it separate from the local applicatio
 
 ## Requirements and first boot
 
+For a new single server use `npm run setup` after installing dependencies. It prepares `.env` and `data/nginx.example.conf`. The manual setup below lets you customize paths and database settings. [Optional regional setup](regions.md) uses a separate connection hostname.
+
 Use Node.js **22.12+**, persistent writable storage, a public IP/DNS and a reverse proxy on the same machine. SQLite is the default; MySQL is optional. Install dependencies on the actual server platform; do not copy native `node_modules` between operating systems.
 
 ```bash

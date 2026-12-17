@@ -17,6 +17,7 @@ const {
 const { buildRuntimeRoutes, isExactHost, matchManagedHttpHost, normalizeDomain } = require('./routing');
 const { isValidTunnelToken, clientIp, createAttemptLimiter, isAdminHost } = require('./security');
 const { createAccessKeyStore } = require('./access-keys');
+const { regionConfig, checkRegionalDomains, createPublisher, createReplica, regionStorage } = require('./regions');
 const { authenticatePrincipal } = require('./tunnel-identity');
 const { DeviceBridge } = require('./device-bridge');
 const { SUBPROTOCOL: DEVICE_PROTOCOL, MAX_FRAME: DEVICE_MAX_FRAME } = require('../shared/device-protocol');
@@ -70,8 +71,20 @@ function isLandingHost(hostname) {
 async function main() {
   await initDatabase();
   await refreshRuntimeConfig();
-  const accessKeyStore = createAccessKeyStore({ tcpAllowedPorts: runtimeConfig.tcpAllowedPorts, tcpBindHost: runtimeConfig.tcpBindHost,
-    getTcpBindings: () => tunnelManager.getTcpBindings() });
+  const config = regionConfig(process.env);
+  checkRegionalDomains(runtimeConfig, config);
+  const keyOptions = { tcpAllowedPorts: runtimeConfig.tcpAllowedPorts, tcpBindHost: runtimeConfig.tcpBindHost,
+    getTcpBindings: () => tunnelManager.getTcpBindings() };
+  const regions = !config ? null : config.token ? createReplica(config, runtimeConfig, onReplicaChange)
+    : createPublisher(config, runtimeConfig, keyOptions);
+  const storage = config && regionStorage(config, process.env);
+  let storageTimer;
+  const accessKeyStore = regions?.keys || createAccessKeyStore(keyOptions);
+  if (config) {
+    runtimeConfig.regionHost = config.host;
+    runtimeConfig.regionReplica = Boolean(config.token);
+    runtimeConfig.regionTcpRanges = config.ranges;
+  }
   const allowSharedToken = process.env.ALLOW_SHARED_TUNNEL_TOKEN === 'true';
   runtimeConfig.sharedTunnelTokenEnabled = allowSharedToken;
 
@@ -98,17 +111,44 @@ async function main() {
   }
 
   const tunnelManager = new TunnelManager(runtimeConfig, accessKeyStore);
+  function onReplicaChange(invalid) {
+    for (const ws of tunnelWebSockets.clients) {
+      if (!invalid) ws.terminate();
+      else if (invalid.has(ws.tunnelPrincipal.id)) ws.close(4001, 'Client key revoked or rotated.');
+    }
+    // A previously dynamic port can become reserved while this node is online.
+    for (const { ws, tcpPort } of tunnelManager.getLiveTunnels()) {
+      if (!tcpPort || ws.readyState !== ws.OPEN) continue;
+      const id = ws.tunnelPrincipal.id;
+      const owner = accessKeyStore.getTcpPortOwner(tcpPort);
+      const ports = accessKeyStore.getTcpPorts(id);
+      if ((owner && owner !== id) || (ports && !ports.includes(tcpPort))) ws.terminate();
+    }
+  }
   const originId = randomUUID();
   const probeLimiter = createAttemptLimiter({ max: 60 });
   function tunnelPrincipal(req, allowLegacyQuery) {
-    if (runtimeConfig.tunnelAuthenticationDisabled || !isAdminHost(req, runtimeConfig.primaryDomain)) return null;
-    return authenticatePrincipal(req, {
+    if (runtimeConfig.tunnelAuthenticationDisabled || (regions && !regions.ready())) return null;
+    const regional = isRegional(req);
+    if (!regional && (runtimeConfig.regionReplica || !isAdminHost(req, runtimeConfig.primaryDomain))) return null;
+    const principal = authenticatePrincipal(req, {
       accessKeyStore, sharedToken: runtimeConfig.tunnelToken, allowShared: allowSharedToken, allowLegacyQuery,
       allowUnauthenticated: process.env.ALLOW_UNAUTHENTICATED_TUNNELS === 'true',
     });
+    return regional && (principal?.clientType === 'device' || regions.localOnly?.has(principal?.id)) ? null : principal;
   }
 
+  function isRegional(req) {
+    return Boolean(config && req.url === '/_private-tunnel/auto' && isAdminHost(req, config.host));
+  }
+
+  function acceptingRegions() {
+    return regions.ready() && storage.ready() && tunnelWebSockets.clients.size < config.limit;
+  }
+  const regionCapacity = () => ({ ...storage.status(), accepting: acceptingRegions() });
+
   function isTunnelPath(req) {
+    if (isRegional(req)) return true;
     try {
       const { pathname } = new URL(req.url, 'http://localhost');
       return pathname === runtimeConfig.tunnelWsPath || pathname === runtimeConfig.legacyTunnelWsPath;
@@ -116,6 +156,18 @@ async function main() {
   }
 
   const wsServer = http.createServer((req, res) => {
+    if (req.method === 'HEAD' && isRegional(req)) {
+      res.setHeader('Cache-Control', 'private, no-store');
+      if (!probeLimiter.take(clientIp(req))) { res.writeHead(429).end(); return; }
+      if (!acceptingRegions()) { res.writeHead(503).end(); return; }
+      const port = req.headers['x-ptunnel-tcp'];
+      if (port !== undefined && (!tunnelManager.allowTcpVisitor(clientIp(req)) ||
+        !config.ranges.some(([a,b]) => port === 'any' || (/^\d{5}$/.test(port) && Number(port) >= a && Number(port) <= b)))) {
+        res.writeHead(503).end(); return;
+      }
+      res.writeHead(204, { 'X-PTunnel-Region': runtimeConfig.tunnelDomain, 'X-PTunnel-Priority': config.priority }).end();
+      return;
+    }
     if (req.method === 'GET' && req.headers['x-ptunnel-route-check'] === '1' && isTunnelPath(req)) {
       res.setHeader('Cache-Control', 'private, no-store');
       if (!probeLimiter.take(clientIp(req))) { res.writeHead(429); res.end(); return; }
@@ -141,7 +193,7 @@ async function main() {
   const upgradeLimiter = createAttemptLimiter({ max: 60 });
   wss.on('headers', (headers) => headers.push('X-PTunnel-Origin: ' + originId));
 
-  wsServer.on('upgrade', (req, socket, head) => {
+  wsServer.on('upgrade', async (req, socket, head) => {
     socket.on('error', () => socket.destroy());
     if (!isTunnelPath(req)) {
       socket.write('HTTP/1.1 404 Not Found\r\n\r\n');
@@ -154,7 +206,17 @@ async function main() {
       return;
     }
 
-    const principal = tunnelPrincipal(req, process.env.ALLOW_LEGACY_QUERY_TOKEN === 'true');
+    const legacy = process.env.ALLOW_LEGACY_QUERY_TOKEN === 'true';
+    let principal = tunnelPrincipal(req, legacy);
+    if (!principal && regions?.refreshOnMiss && req.headers.authorization?.startsWith('Bearer ptk_')) {
+      await regions.refreshOnMiss();
+      if (socket.destroyed) return;
+      principal = tunnelPrincipal(req, legacy);
+    }
+    if (regions && (!regions.ready() || (isRegional(req) && !acceptingRegions()))) {
+      socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n', () => socket.destroy());
+      return;
+    }
     if (!principal) {
       socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n', () => socket.destroy());
       return;
@@ -177,6 +239,7 @@ async function main() {
     const selectedServer = isDevice ? deviceWss : wss;
     selectedServer.handleUpgrade(req, socket, head, (ws) => {
       ws.tunnelPrincipal = Object.freeze(principal);
+      if (isRegional(req)) ws.regionDomain = runtimeConfig.tunnelDomain;
       selectedServer.emit('connection', ws, req);
     });
   });
@@ -193,12 +256,23 @@ async function main() {
     new DeviceBridge(ws, tunnelManager, clientIp(req), accessKeyStore);
   });
 
+  if (regions) {
+    await storage.check();
+    await regions.start(regionCapacity);
+    storageTimer = setInterval(storage.check, 15000);
+    storageTimer.unref();
+    if (!storage.ready()) console.warn('[Regions] Regional admission is paused. Check data storage and REGION_MIN_FREE_MIB.');
+    console.log(`[Regions] Client URL: wss://${config.host}/_private-tunnel/auto`);
+  }
   wsServer.listen(WS_PORT, INTERNAL_HOST, () => {
     console.log(`[WS:${WS_PORT}] WebSocket server ready`);
   });
 
   const dashboardServer = createDashboard(tunnelManager, runtimeConfig, {
-    accessKeyStore,
+    accessKeyStore: config?.token ? null : accessKeyStore,
+    regions,
+    regionCapacity,
+    validateSettings: settings => checkRegionalDomains(settings, config),
     onClientKeyRevoked(id) {
       for (const ws of tunnelWebSockets.clients) {
         if (ws.tunnelPrincipal?.kind === 'client-key' && ws.tunnelPrincipal.id === id) {
@@ -264,7 +338,9 @@ async function main() {
     for (const ws of tunnelWebSockets.clients) ws.terminate();
     const deadline = setTimeout(() => process.exit(1), 5000);
     deadline.unref();
-    Promise.all([wsServer, dashboardServer, proxyServer].map((server) => new Promise((resolve) => {
+    regions?.stop?.();
+    clearInterval(storageTimer);
+    Promise.all([wsServer, dashboardServer, proxyServer, regions?.server].filter(Boolean).map((server) => new Promise((resolve) => {
       server.close(resolve);
       server.closeAllConnections();
     }))).then(() => closeDatabase()).then(() => { clearTimeout(deadline); process.exit(0); });

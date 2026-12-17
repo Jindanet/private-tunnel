@@ -253,7 +253,7 @@ function startTunnel(config, profile, options) {
     routeCachePath: configPath() + '.route',
     clientId: buildTunnelProfileClientId(config.clientId, profile),
     onWaiting: (target, reason) => ui.setWaiting(target, reason),
-    onConnected: ({ url, tunnelType, usingFallback, tcpCheck }) => ui.setConnected(url, targetOf(profile), tunnelType, usingFallback, tcpCheck),
+    onConnected: ({ url, tunnelType, usingFallback, tcpCheck, region }) => ui.setConnected(url, targetOf(profile), tunnelType, usingFallback, tcpCheck, region),
     onDisconnected: (info) => ui.setDisconnected(info?.message),
     onRequest: (info) => ui.addRequest(info),
     onError: (error) => {
@@ -309,6 +309,7 @@ async function main(argv = process.argv.slice(2)) {
       for (const entry of entries) {
         console.log(`${entry.id}  ${entry.tunnelType} ${entry.localHost}:${entry.localPort}  ${entry.installed ? entry.status : 'installation missing'}`);
         if (entry.url) console.log(`Public: ${entry.url}`);
+        if (entry.region) console.log(`Region: ${entry.region.name} · ${entry.region.ms} ms`);
         if (entry.status === 'online' && entry.tunnelType === 'tcp') console.log(TunnelUI.tcpCheckText(entry.tcpCheck));
         if (entry.error) console.log(`Error: ${entry.error}`);
         if (entry.status === 'online') console.log(`Worker version: ${entry.workerVersion || 'unknown (reinstall the boot job)'}; data transport: ${entry.dataTransportVersion || 'unknown'}; TCP reset ACK: ${entry.tcpResetAck ? 'on' : 'off'}`);

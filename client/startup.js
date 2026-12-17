@@ -112,6 +112,7 @@ function createStartupManager({ configPath, channel = 'cli', platform = process.
         workerVersion: state?.version || null, dataTransportVersion: state?.dataTransportVersion || null,
         tcpResetAck: state?.tcpResetAck === true,
         tcpCheck: fresh && state?.status === 'online' ? state.tcpCheck : undefined,
+        region: fresh && state?.status === 'online' ? state.region : undefined,
         lastStatus: state?.status || null, updatedAt: state?.updatedAt || null };
     });
   }

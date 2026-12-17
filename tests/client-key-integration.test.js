@@ -151,8 +151,153 @@ async function gateway(t, extraEnvironment = {}) {
     assert.equal(typeof response.data.token, 'string');
     return response.data;
   };
-  return { wsPort, proxyPort, admin, issue };
+  return { wsPort, proxyPort, admin, issue, stop: () => child.kill() };
 }
+
+test('three regional servers select a healthy TLS endpoint and re-open TCP twice with the same key', { timeout: 35000 }, async t => {
+  const tls = require('node:tls');
+  const { spawnSync } = require('node:child_process');
+  const openssl = process.platform === 'win32' ? 'C:/Program Files/Git/usr/bin/openssl.exe' : 'openssl';
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ptunnel-regions-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const ca = path.join(dir, 'cert.pem'), key = path.join(dir, 'key.pem');
+  const cert = spawnSync(openssl, ['req','-x509','-newkey','rsa:2048','-nodes','-days','1',
+    '-keyout',key,'-out',ca,'-subj','/CN=connect.example.test','-addext','subjectAltName=DNS:connect.example.test,IP:127.0.0.1'], { windowsHide:true });
+  if (cert.error?.code === 'ENOENT') return t.skip('OpenSSL is required to issue a temporary test certificate.');
+  assert.equal(cert.status, 0, String(cert.stderr));
+  const credentials = { cert: fs.readFileSync(ca), key: fs.readFileSync(key) };
+  const connect = tls.connect;
+  t.mock.method(tls, 'connect', (options, ...rest) => connect({ ...options, ca: credentials.cert }, ...rest));
+  const dns = require('node:dns');
+  const originalLookup = dns.lookup;
+  const addresses = ['127.0.0.1','127.0.0.2','127.0.0.3'];
+  t.mock.method(dns, 'lookup', (host, options, cb) => {
+    if (host !== 'connect.example.test') return originalLookup(host, options, cb);
+    assert.equal(options.all, true);
+    process.nextTick(cb, null, addresses.map(address => ({ address, family: 4 })));
+  });
+  const close = server => t.after(() => server.close());
+  const sockets = new Set();
+  t.after(() => { for (const socket of sockets) socket.destroy(); });
+  const probes = [], upgrades = [];
+  async function terminateTLS(upstreamPort, ip, port = 0, delay = 0) {
+    const server = tls.createServer(credentials, socket => {
+      sockets.add(socket);
+      if (ip) {
+        assert.equal(socket.servername, 'connect.example.test');
+        socket.once('data', chunk => {
+          const head = chunk.toString().startsWith('HEAD ');
+          assert.equal(/authorization:/i.test(chunk.toString()), !head);
+          (head ? probes : upgrades).push(ip);
+        });
+      }
+      const upstream = net.connect(upstreamPort, LOOPBACK);
+      sockets.add(upstream);
+      for (const [from, to] of [[socket, upstream], [upstream, socket]]) {
+        from.on('error', () => from.destroy());
+        from.once('close', () => { sockets.delete(from); to.destroy(); });
+      }
+      socket.pipe(upstream);
+      setTimeout(() => upstream.pipe(socket), delay);
+    });
+    close(server);
+    server.listen(port, ip || LOOPBACK);
+    await once(server, 'listening');
+    return server.address().port;
+  }
+  async function freePort() {
+    const server = net.createServer();
+    const port = await listen(server);
+    await new Promise(resolve => server.close(resolve));
+    return port;
+  }
+  const syncPort = await freePort();
+  const syncTLS = await terminateTLS(syncPort);
+  const tcpPort = crypto.randomInt(31000,39000);
+  const settings = { NODE_EXTRA_CA_CERTS: ca, TCP_BIND_HOST: addresses[2], TCP_ALLOWED_PORTS: '30000,' + tcpPort,
+    REGION_TCP_ALLOWED_PORTS: String(tcpPort) };
+  const primary = await gateway(t, { ...settings, REGION_HOST: 'connect.example.test', REGION_SYNC_PORT: String(syncPort),
+    REGION_SYNC_URL: 'https://127.0.0.1:' + syncTLS, TUNNEL_DOMAIN: 'v5.example.test' });
+  const desktop = await primary.issue('Desktop');
+  const regionAPI = ADMIN + '/api/regions';
+  const add = name => primary.admin(regionAPI, {method:'POST',data:{action:'issue',name}});
+  const first = await add('v4.example.test');
+  assert.equal(first.status, 201);
+  assert.equal((await add('v4.example.test')).status, 400);
+  const second = await add('v3.example.test');
+  const v4 = await gateway(t, { ...settings, TCP_BIND_HOST:addresses[1], REGION_JOIN:first.data.join, TUNNEL_DOMAIN:'v4.example.test',
+    TCP_ALLOWED_PORTS: tcpPort + '-' + (tcpPort+1), REGION_TCP_ALLOWED_PORTS:tcpPort + '-' + (tcpPort+1) });
+  const v3 = await gateway(t, { ...settings, TCP_BIND_HOST:addresses[0], REGION_JOIN:second.data.join, TUNNEL_DOMAIN:'v3.example.test',
+    REGION_PRIORITY:'2' });
+  const check = (node, port) => new Promise((resolve,reject) => {
+    http.request({ host:LOOPBACK, port:node.wsPort, path:'/_private-tunnel/auto', method:'HEAD', agent:false,
+      headers:{ Host:'connect.example.test', 'X-PTunnel-TCP':String(port) },
+    }, res => { res.resume(); resolve(res.statusCode); }).on('error',reject).end();
+  });
+  assert.equal(await check(primary,30000),503);
+  assert.equal(await check(primary,tcpPort+1),503);
+  assert.equal(await check(v4,tcpPort+1),204);
+  const status = await primary.admin(regionAPI);
+  assert.ok(status.data.peers.every(peer => peer.lastSync));
+  assert.equal(status.data.peers[0].capacity.tcp,tcpPort + '-' + (tcpPort+1));
+  assert.equal(status.data.peers[1].capacity.priority,2);
+  assert.doesNotMatch(status.text, /ptk_|tokenHash/);
+  assert.equal((await v4.admin(regionAPI)).data.ready, true);
+  assert.equal((await v4.admin(KEYS,{method:'POST',data:{name:'local'}})).status,503);
+  const port = await terminateTLS(v3.wsPort, addresses[0]);
+  await terminateTLS(v4.wsPort, addresses[1], port, 180);
+  await terminateTLS(primary.wsPort, addresses[2], port);
+  const echo = net.createServer(socket => { socket.on('error', () => {}); socket.pipe(socket); });
+  close(echo);
+  const events = new (require('node:events').EventEmitter)();
+  // Exercise the real public-only TCP check against the isolated loopback fixtures.
+  const clientPath = require.resolve('../client/tunnel-client');
+  const previous = require.cache[clientPath];
+  t.mock.method(require('../client/server-route'), 'isPublicPeer', ip => addresses.includes(ip));
+  delete require.cache[clientPath];
+  const RegionalClient = require(clientPath);
+  require.cache[clientPath] = previous;
+  const serverUrl = `wss://connect.example.test:${port}/_private-tunnel/auto`;
+  // HTTPS is healthy, but a firewall silently drops the fastest node's assigned TCP port.
+  const createConnection = net.createConnection;
+  t.mock.method(net, 'createConnection', function(options, ...args) {
+    if (options.host === addresses[2] && options.port === tcpPort) return new net.Socket().destroy();
+    return createConnection.call(this, options, ...args);
+  });
+  const assigned = deferred();
+  const blocked = new RegionalClient({ serverUrl, token:desktop.token, tunnelType:'tcp', localPort:12345, onConnected:assigned.resolve });
+  try {
+    blocked.connect();
+    const result = await deadline(assigned.promise, 'TCP probe failure did not select the next healthy gateway', 9500);
+    assert.equal(result.region.name, 'v4.example.test');
+    assert.equal(result.tcpCheck,'passed');
+    assert.deepEqual(upgrades,[addresses[2],addresses[1]]);
+  } finally {
+    net.createConnection.mock.restore();
+    await closeClient(blocked);
+  }
+  upgrades.length = 0;
+  const client = new RegionalClient({ serverUrl,
+    localHost:LOOPBACK, localPort:await listen(echo), tunnelType:'tcp', token:desktop.token,
+    onConnected: info => events.emit('online', info), onError: error => t.diagnostic(error.message) });
+  t.after(() => { client.disconnect(); client.ws?.terminate(); });
+  for (const [name, start] of [['v5', () => client.connect()], ['v4', primary.stop], ['v3', v4.stop]]) {
+    const online = once(events, 'online');
+    start();
+    const [info] = await deadline(online, 'Failed to connect through ' + name, 7500);
+    assert.equal(info.region.name, name + '.example.test');
+    assert.equal(info.url, info.region.name + ':' + tcpPort);
+    assert.equal(info.tcpCheck,'passed');
+    const visitor = net.connect(tcpPort, upgrades.at(-1));
+    visitor.on('error', () => {});
+    visitor.write(name);
+    const [bytes] = await deadline(once(visitor,'data'), 'TCP echo timed out');
+    assert.equal(bytes.toString(), name);
+    visitor.destroy();
+  }
+  assert.ok(probes.length >= 3);
+  assert.deepEqual(upgrades, [...addresses].reverse());
+});
 
 async function connectClient(t, remote, key, servicePort, options = {}) {
   const assigned = deferred();

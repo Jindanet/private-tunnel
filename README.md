@@ -91,10 +91,11 @@ You need a publicly reachable server, DNS names you control and HTTPS terminatio
 git clone https://github.com/Jindanet/private-tunnel.git
 cd private-tunnel
 npm ci --omit=dev
-cp .env.example .env
-# Set your real domains and storage paths before starting.
+npm run setup
 npm run server
 ```
+
+The setup assistant asks for the admin and publish domains, writes a new `.env` and prepares `data/nginx.example.conf`. Existing settings are preserved. For custom settings see [the environment template](.env.example). [Optional regional servers](docs/en/regions.md) add server selection and reconnects with one client URL. Standalone servers need no VPN.
 
 Internal listeners default to loopback: WebSocket **8080**, administration **8081**, HTTP proxy **8082**. First boot generates a private administrator bootstrap password when none is supplied. Finish DNS, TLS and reverse-proxy setup before connecting remote clients. For TCP, preopen **30000–40000** in the relevant host/cloud firewalls and NAT; declaring a range does not verify connectivity. [Server deployment](docs/en/server.md).
 

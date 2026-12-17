@@ -2,6 +2,7 @@ const http = require('node:http');
 const { buildNginxConfig } = require('./nginx');
 const { loginStyles, dashboardStyles, gettingStartedMarkup, dashboardBehavior, brandMark, confirmationStyles, confirmationScript } = require('./dashboard-ui');
 const { clientKeysPanel, clientKeysBehavior, clientKeysStyles } = require('./client-keys-ui');
+const { regionPanel, regionBehavior } = require('./regions-ui');
 const { sendControl } = require('../shared/protocol');
 const crypto = require('node:crypto');
 const { WebSocketServer } = require('ws');
@@ -238,6 +239,7 @@ function buildDnsSnippet(runtimeConfig) {
   const publishDomains = Array.isArray(runtimeConfig.publishDomains) ? runtimeConfig.publishDomains : [];
   const hosts = new Set();
   if (runtimeConfig.primaryDomain) hosts.add(runtimeConfig.primaryDomain);
+  if (runtimeConfig.regionHost) hosts.add(runtimeConfig.regionHost);
   for (const entry of publishDomains) {
     hosts.add(entry.domain);
     if (entry.allowSubdomain) {
@@ -255,6 +257,12 @@ function buildDnsSnippet(runtimeConfig) {
 }
 
 function buildClientSnippet(runtimeConfig, routes) {
+  if (runtimeConfig.regionHost) return [
+    'ptunnel init',
+    '# Server: wss://' + runtimeConfig.regionHost + '/_private-tunnel/auto',
+    'ptunnel http 3000',
+    'ptunnel tcp 62019',
+  ].join('\n');
   const publishDomains = Array.isArray(runtimeConfig.publishDomains) ? runtimeConfig.publishDomains : [];
   const wsHost = runtimeConfig.primaryDomain || runtimeConfig.tunnelDomain || publishDomains[0]?.domain;
   if (!wsHost) {
@@ -406,7 +414,10 @@ async function buildOverview(tunnelManager, runtimeConfig, routes, ports) {
     live,
     snippets: {
       adminUrl: adminOrigin ? `${adminOrigin}${routes.adminBasePath}` : '',
-      websocketUrl: adminOrigin ? `wss://${runtimeConfig.primaryDomain}${routes.tunnelWsPath}` : '',
+      websocketUrl: runtimeConfig.regionHost ? `wss://${runtimeConfig.regionHost}/_private-tunnel/auto`
+        : adminOrigin ? `wss://${runtimeConfig.primaryDomain}${routes.tunnelWsPath}` : '',
+      regionHost: runtimeConfig.regionHost,
+      regionReplica: runtimeConfig.regionReplica,
       legacyWebsocketUrl: adminOrigin ? `wss://${runtimeConfig.primaryDomain}${routes.legacyTunnelWsPath}` : '',
       tunnelPattern: subdomainEntry
         ? `https://{subdomain}.${subdomainEntry.domain}`
@@ -519,7 +530,7 @@ ${gettingStartedMarkup}
 <div class="panel" id="pLogs"><div class="panel-head"><div><h2 data-i18n="tabLogs">Request Logs</h2><div class="sub" data-i18n="logsNote">Searchable, paginated recent traffic view for high-volume hosts.</div></div><div class="panel-meta" id="logMeta"></div></div><div class="panel-pad"><div class="toolbar"><div class="toolbar-main"><input id="logSearch" class="search" data-i18n-placeholder="searchLogs" placeholder="Search request logs"><select id="logPageSize" class="select"><option>25</option><option>50</option><option>100</option></select></div><div class="toolbar-side"><span class="range-label" id="logRange"></span><div class="pager"><button type="button" id="logPrev" data-i18n="prev">Prev</button><span class="page-label" id="logPage"></span><button type="button" id="logNext" data-i18n="next">Next</button></div></div></div></div><div class="table-wrap"><table><thead><tr><th data-i18n="colTime">Time</th><th data-i18n="colHost">Host</th><th data-i18n="colVisitorIp">Visitor IP</th><th data-i18n="colMethod">Method</th><th data-i18n="colPath">Path</th><th data-i18n="colStatus">Status</th><th data-i18n="colLatency">Latency</th><th data-i18n="colUserAgent">User-Agent</th></tr></thead><tbody id="tLogs"><tr><td colspan="8" class="empty">No requests yet</td></tr></tbody></table></div></div>
 <div class="panel" id="pClients"><div class="panel-head"><div><h2 data-i18n="tabClients">All Clients</h2><div class="sub" data-i18n="clientsNote">Review assigned hosts, publish modes, and client metadata without rendering every row at once.</div></div><div class="panel-meta" id="clientMeta"></div></div><div class="panel-pad"><div class="toolbar"><div class="toolbar-main"><input id="clientSearch" class="search" data-i18n-placeholder="searchClients" placeholder="Search clients"><select id="clientPageSize" class="select"><option>25</option><option>50</option><option>100</option></select></div><div class="toolbar-side"><span class="range-label" id="clientRange"></span><div class="pager"><button type="button" id="clientPrev" data-i18n="prev">Prev</button><span class="page-label" id="clientPage"></span><button type="button" id="clientNext" data-i18n="next">Next</button></div></div></div></div><div class="table-wrap"><table><thead><tr><th data-i18n="colClientId">Client ID</th><th data-i18n="colPublicHost">Public Host</th><th data-i18n="colDomain">Domain</th><th data-i18n="colMode">Mode</th><th data-i18n="colLabel">Label</th><th data-i18n="colIp">IP</th><th data-i18n="colHostname">Hostname</th><th data-i18n="colOs">OS</th><th data-i18n="colLastSeen">Last Seen</th></tr></thead><tbody id="tClients"><tr><td colspan="9" class="empty">No clients</td></tr></tbody></table></div></div>
 <section class="panel" id="pSettings"><div class="panel-head"><div><h2 data-i18n="tabSettings">Settings</h2><p class="sub" data-i18n="settingsNote"></p></div></div>
-<div class="split"><div class="grid">${clientKeysPanel}<section class="box"><h2 data-i18n="boxServerSettings">Connection settings</h2><p class="settings-form-note" data-i18n="settingsFormNote"></p>
+<div class="split"><div class="grid">${initialOverview?.snippets?.regionHost ? regionPanel : ''}${clientKeysPanel}<section class="box"><h2 data-i18n="boxServerSettings">Connection settings</h2><p class="settings-form-note" data-i18n="settingsFormNote"></p>
 <form id="settingsForm"><div class="form-grid">
 <div class="field"><label for="primary-domain" data-i18n="fieldPrimaryDomain">Server domain</label><input id="primary-domain" data-i18n-placeholder="placeholderPrimaryDomain" placeholder="server.example.com" autocomplete="off" spellcheck="false"></div>
 <details class="field"><summary data-i18n="legacySharedAccess">Advanced: shared-key compatibility</summary><label for="tunnel-token" data-i18n="fieldTunnelToken">Legacy shared key</label><div class="input-row"><input type="password" autocomplete="off" id="tunnel-token" data-i18n-placeholder="placeholderTunnelToken"><button type="button" class="btn secondary" id="toggleAccessKey" aria-pressed="false" aria-controls="tunnel-token">Show</button></div><small data-i18n="legacySharedHint">Unused by default. Enable shared-key compatibility on the server only for migration.</small></details>
@@ -893,6 +904,7 @@ async function initDashboard(){
 
 ${dashboardBehavior}
 ${clientKeysBehavior}
+${initialOverview?.snippets?.regionHost ? regionBehavior : ''}
 initDashboard();
 </script></body></html>`;
 }
@@ -1021,6 +1033,32 @@ function createDashboard(tunnelManager, runtimeConfig, options = {}) {
       return;
     }
 
+    if (options.regions && pathname === `${routes.adminApiBasePath}/regions`) {
+      const regions = options.regions;
+      if (req.method === 'GET') { sendJson(res, 200, { ...regions.status(), capacity: options.regionCapacity?.() }); return; }
+      if (req.method !== 'POST' || !regions.issue) { sendJson(res, 405, { error: 'Use the primary dashboard.' }); return; }
+      let payload;
+      try { payload = await parseJsonBody(req); }
+      catch (error) { sendJson(res, 400, { error: error.message }); return; }
+      try {
+        await serializeMutation(async () => {
+          if (!isAuthenticated(req) || requestGeneration !== credentialGeneration) {
+            sendJson(res, 401, { error: 'Session expired. Sign in again.' }); return;
+          }
+          if (payload.action === 'issue') {
+            sendJson(res, 201, { join: await regions.issue(payload.name) });
+          } else if (payload.action === 'revoke') {
+            const removed = await regions.revoke(payload.id);
+            sendJson(res, removed ? 200 : 404, { ok: Boolean(removed) });
+          } else sendJson(res, 400, { error: 'Unknown region action.' });
+        });
+      } catch (error) {
+        const input = error.code === 'EACCESSKEYINPUT';
+        sendJson(res, input ? 400 : 500, { error: input ? error.message : 'Could not update regions.' });
+      }
+      return;
+    }
+
     const clientKeysPath = `${routes.adminApiBasePath}/client-keys`;
     const clientKeyAction = pathname.startsWith(`${clientKeysPath}/`)
       ? pathname.slice(clientKeysPath.length + 1).split('/') : [];
@@ -1088,6 +1126,7 @@ function createDashboard(tunnelManager, runtimeConfig, options = {}) {
         }
         // Omitted fields must inherit the authoritative DB state, never a stale runtime key.
         const nextSettings = await prepareServerSettings(payload);
+        options.validateSettings?.(nextSettings);
         if (!isAuthenticated(req) || requestGeneration !== credentialGeneration) {
           sendJson(res, 401, { error: 'Session expired. Sign in again.' }); return;
         }

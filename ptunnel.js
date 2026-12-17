@@ -173,6 +173,8 @@ var require_server_url = __commonJS({
         let error = new Error("Use wss:// for a remote server. Unencrypted ws:// is allowed only on localhost.");
         throw error.code = "EINSECURETRANSPORT", error;
       }
+      if (url.pathname === "/_private-tunnel/auto" && (fallbackIp !== void 0 || url.protocol !== "wss:" || isIP(url.hostname.replace(/^\[|\]$/g, ""))))
+        throw new Error("Automatic regions require a WSS hostname and handle fallback automatically. Remove --fallback-ip.");
       if (fallbackIp !== void 0 && (url.protocol !== "wss:" || isIP(url.hostname.replace(/^\[|\]$/g, "")) || typeof fallbackIp != "string" || !isIP(fallbackIp) || fallbackIp.includes("%")))
         throw new Error("A fallback IP requires a WSS server hostname and a plain IPv4 or IPv6 address.");
       return url.toString();
@@ -331,8 +333,9 @@ var require_ui = __commonJS({
       static tcpCheckText(result) {
         return result === "passed" ? "TCP reachable from this network · ทดสอบจากเครือข่ายนี้ผ่าน" : result === "failed" ? "TCP check failed · ตรวจพอร์ตสาธารณะ ไฟร์วอลล์ และเส้นทางเครือข่าย" : "TCP reachability not checked · ยังไม่ได้ตรวจจากภายนอก";
       }
-      setConnected(url, localTarget, tunnelType, usingFallback = !1, tcpCheck) {
+      setConnected(url, localTarget, tunnelType, usingFallback = !1, tcpCheck, region) {
         this.stopped || (this.status = "online", this.url = clean(url), this.localTarget = clean(localTarget), this.tunnelType = tunnelType === "tcp" ? "tcp" : "http", this.error = "", this.hint = [
+          region && `${region.name} · ${region.ms} ms`,
           usingFallback && "Using fallback route",
           this.tunnelType === "tcp" && _TunnelUI.tcpCheckText(tcpCheck)
         ].filter(Boolean).join(" · "), this.update(() => {
@@ -501,6 +504,7 @@ var require_startup = __commonJS({
             dataTransportVersion: state?.dataTransportVersion || null,
             tcpResetAck: state?.tcpResetAck === !0,
             tcpCheck: fresh && state?.status === "online" ? state.tcpCheck : void 0,
+            region: fresh && state?.status === "online" ? state.region : void 0,
             lastStatus: state?.status || null,
             updatedAt: state?.updatedAt || null
           };
@@ -783,6 +787,7 @@ var require_package = __commonJS({
       scripts: {
         pretest: "node node_modules/electron/install.js",
         test: "node --test",
+        setup: "node scripts/setup.js",
         server: "node server/index.js",
         client: "node client/bin/ptunnel.js",
         "build:termux": "node scripts/build-termux-client.js",
@@ -3665,6 +3670,63 @@ var require_server_route = __commonJS({
       };
     }
     var originId = (value) => typeof value == "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value) ? value : null;
+    function createRegionRoute(url, { cache, publishDomain, avoid, tunnelType, publicPort, blocked } = {}) {
+      if (url.protocol !== "wss:" || url.pathname !== "/_private-tunnel/auto") return;
+      let controller = new AbortController(), route = { lookup, stop: () => controller.abort() };
+      function probe({ address, family }) {
+        let started = performance.now();
+        return new Promise((resolve, reject) => {
+          let req = https.request({
+            hostname: url.hostname,
+            port: url.port || 443,
+            path: url.pathname,
+            method: "HEAD",
+            headers: tunnelType === "tcp" ? { "X-PTunnel-TCP": publicPort || "any" } : {},
+            family,
+            lookup: (_host, _opts, cb) => process.nextTick(cb, null, address, family),
+            agent: !1,
+            rejectUnauthorized: !0,
+            signal: controller.signal
+          }, (res) => {
+            res.resume();
+            let name = res.headers["x-ptunnel-region"];
+            if (res.statusCode !== 204 || res.headers["cf-ray"] || typeof name != "string" || name.length > 253 || !/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(name) || publishDomain && name !== publishDomain) return reject(res.statusCode);
+            let priority = Number(res.headers["x-ptunnel-priority"] || 0);
+            if (![0, 1, 2].includes(priority)) return reject(503);
+            let result = { address, family, name, ms: Math.round(performance.now() - started) }, delay = priority * 400 + (address === avoid?.address ? 1200 : 0);
+            if (!delay) return resolve(result);
+            let timer = setTimeout(resolve, delay, result);
+            controller.signal.addEventListener("abort", () => {
+              clearTimeout(timer), reject(503);
+            }, { once: !0 });
+          });
+          req.on("error", reject), req.end();
+        });
+      }
+      function lookup(hostname, options, done) {
+        lookupWithCache(cache || { address: () => {
+        } }, () => {
+          route.cached = !0;
+        })(hostname, { ...options, all: !0 }, async (error, answers) => {
+          if (error || controller.signal.aborted) return done(error || new Error("Region lookup cancelled."));
+          let entries = [...new Map(answers.map((peer) => [peer.address, peer])).values()].filter((peer) => !(blocked?.get(peer.address) > Date.now())).slice(0, 6), timer = setTimeout(route.stop, 3500);
+          try {
+            route.selected = await Promise.any(entries.map(probe));
+          } catch (err) {
+            let limited = err.errors?.includes(429), reason = tunnelType === "tcp" ? "No matching TCP region is ready. Check DNS, TLS, firewall and REGION_TCP_ALLOWED_PORTS." : "No matching region is ready. Check DNS, TLS and the publish domain.";
+            return done(Object.assign(
+              new Error(limited ? "Regional checks rate limited." : reason),
+              { code: limited ? "ERATELIMIT" : "EHOSTUNREACH" }
+            ));
+          } finally {
+            clearTimeout(timer), route.stop();
+          }
+          let { address, family } = route.selected;
+          options.all ? done(null, [{ address, family }]) : done(null, address, family);
+        });
+      }
+      return route;
+    }
     function probeOrigin(serverUrl, token, signal) {
       let url = new URL(serverUrl);
       url.protocol = url.protocol === "wss:" ? "https:" : "http:", url.searchParams.set("pt_route_check", randomUUID());
@@ -3715,7 +3777,7 @@ var require_server_route = __commonJS({
         clearTimeout(timer), controller.abort();
       };
     }
-    module2.exports = { watchServerRoute, createRouteCache, lookupWithCache, isPublicPeer };
+    module2.exports = { watchServerRoute, createRouteCache, lookupWithCache, isPublicPeer, createRegionRoute };
   }
 });
 
@@ -3740,7 +3802,7 @@ var require_tunnel_client = __commonJS({
       writeFrame,
       discardFrame,
       cancelStream
-    } = require_tunnel_v4(), { createForwardRequest, formatLocalTarget } = require_local_forwarder(), { requireSecureServerWebSocketUrl } = require_server_url(), { watchServerRoute, createRouteCache, lookupWithCache, isPublicPeer } = require_server_route(), TunnelClient = class {
+    } = require_tunnel_v4(), { createForwardRequest, formatLocalTarget } = require_local_forwarder(), { requireSecureServerWebSocketUrl } = require_server_url(), { watchServerRoute, createRouteCache, lookupWithCache, isPublicPeer, createRegionRoute } = require_server_route(), TunnelClient = class {
       constructor(options) {
         this.serverUrl = requireSecureServerWebSocketUrl(options.serverUrl, options.fallbackIp), this.fallbackIp = options.fallbackIp, this.fallbackIp || (this.routeCache = createRouteCache(new URL(this.serverUrl), options.routeCachePath)), this.useFallback = !1, this.token = options.token || null, this.localHost = options.localHost || "localhost", this.localPort = options.localPort, this.publicPort = options.publicPort, this.clientId = options.clientId || null, this.tunnelType = options.tunnelType || "http", this.publishDomain = options.publishDomain || "", this.publishMode = options.publishMode === "root" ? "root" : "subdomain", this.desiredSubdomain = String(options.desiredSubdomain || "").trim().toLowerCase(), this.dataTransportVersions = Array.isArray(options.dataTransportVersions) ? options.dataTransportVersions.filter((value) => value === 1 || value === DATA_TRANSPORT_VERSION) : [DATA_TRANSPORT_VERSION, 1], this.dataTransportVersion = 1, this.tcpResetAck = options.tcpResetAck !== !1, this.dataTransportSelected = !1, this.ws = null, this.subdomain = null, this.url = null, this.connected = !1, this.reconnectAttempts = 0, this.maxReconnectDelay = 3e4, this.shouldReconnect = !0, this.reconnectTimer = null, this.serverSilenceTimer = null, this.onConnected = options.onConnected || (() => {
         }), this.onDisconnected = options.onDisconnected || (() => {
@@ -3772,13 +3834,21 @@ var require_tunnel_client = __commonJS({
         clearTimeout(this.serverSilenceTimer), this.serverSilenceTimer = null;
         let url = new URL(this.serverUrl);
         url.searchParams.delete("token");
-        let fallback = this.useFallback && this.fallbackIp, cached = !1, rateLimited = !1;
+        let fallback = this.useFallback && this.fallbackIp, region = !fallback && createRegionRoute(url, {
+          cache: this.routeCache,
+          publishDomain: this.publishDomain,
+          avoid: this.failedRegion,
+          tunnelType: this.tunnelType,
+          publicPort: this.publicPort,
+          blocked: this.blockedRegions
+        }), cached = !1, rateLimited = !1;
         this.dataTransportVersion = 1, this.dataTransportSelected = !1;
         let ws = this.ws = new WebSocket(url, {
           headers: this.token ? { Authorization: `Bearer ${this.token}` } : {},
           ...this.routeCache?.address() && { lookup: lookupWithCache(this.routeCache, () => {
             cached = !0;
           }) },
+          ...region && { lookup: region.lookup },
           // Override only the dial address. Host, TLS SNI and certificate verification keep the original name.
           ...fallback && {
             family: net.isIP(fallback),
@@ -3793,7 +3863,7 @@ var require_tunnel_client = __commonJS({
           this.ws !== ws || !this.shouldReconnect || this.dataTransportSelected || (ws.networkFailure = !0, ws.tunnelFailure = "Tunnel setup timed out after 15 seconds.", ws.terminate());
         }, 15e3), ws.setupTimer.unref?.(), ws.once("upgrade", (response) => {
           if (response.socket.setKeepAlive?.(!0, 15e3), fallback) return;
-          ws.cachedRoute = cached, url.protocol === "wss:" && response.socket.authorized && !response.headers["cf-ray"] && (ws.directPeer = response.socket.remoteAddress, this.tunnelType === "tcp" && isPublicPeer(ws.directPeer) && (ws.probeHost = url.hostname));
+          ws.cachedRoute = cached || region?.cached, region?.selected && (ws.region = { name: region.selected.name, ms: region.selected.ms }), url.protocol === "wss:" && response.socket.authorized && !response.headers["cf-ray"] && (ws.directPeer = response.socket.remoteAddress, this.tunnelType === "tcp" && isPublicPeer(ws.directPeer) && (ws.probeHost = ws.region?.name || url.hostname));
           let stop = watchServerRoute(url, response, this.token, (reason) => {
             this.ws !== ws || !this.shouldReconnect || ws.readyState !== ws.OPEN || (this.routeCache?.clear(), ws.tunnelFailure = reason, ws.terminate());
           }, (peer) => {
@@ -3829,7 +3899,7 @@ var require_tunnel_client = __commonJS({
                 this.onError(e);
               }
         }), this.ws.on("close", (code) => {
-          if (clearTimeout(ws.setupTimer), ws.probe?.destroy(), this.ws !== ws) return;
+          if (region && region.stop(), clearTimeout(ws.setupTimer), ws.probe?.destroy(), this.ws !== ws) return;
           clearTimeout(this.serverSilenceTimer), this.serverSilenceTimer = null, this.connected = !1;
           let activeTcp = this.tcpSockets.size;
           if (this._clearRequestStreams(new Error("Tunnel WebSocket closed")), this._clearTcpSockets(), code === 4001) {
@@ -3837,12 +3907,12 @@ var require_tunnel_client = __commonJS({
             return;
           }
           if (this.shouldReconnect) {
-            ws.retrySameRoute || (this.useFallback = !!(this.fallbackIp && !fallback && !rateLimited && (ws.networkFailure || code === 1006 && this.dataTransportSelected && !ws.tunnelFailure)));
+            ws.retrySameRoute || (region?.selected && !rateLimited && (this.failedRegion = region.selected), this.useFallback = !!(this.fallbackIp && !fallback && !rateLimited && (ws.networkFailure || code === 1006 && this.dataTransportSelected && !ws.tunnelFailure)));
             let cause = ws.tunnelFailure || "WebSocket closed without a local failure reason", message = `Tunnel WebSocket closed (code ${code}); ${cause}; uptime=${Math.round((Date.now() - connectedAt) / 1e3)}s activeTCP=${activeTcp} transport=${this.dataTransportVersion}; active TCP sessions were closed.`;
             this.onDiagnostic(message), this.onDisconnected({ code, message }), this._reconnect(rateLimited ? 6e4 : 0);
           }
         }), this.ws.on("error", (err) => {
-          this.ws === ws && (this.onDiagnostic(`Tunnel WebSocket error: ${/^[A-Z0-9_]{1,64}$/.test(err.code || "") ? err.code : "WebSocket error"}`), /^Unexpected server response: (401|403)$/.test(err.message) ? (this.routeCache?.clear(), this.shouldReconnect = !1, err.code = "EUNAUTHORIZED") : err.message === "Unexpected server response: 429" ? rateLimited = !0 : (["ENOTFOUND", "EAI_AGAIN", "ETIMEDOUT", "ECONNREFUSED", "ECONNRESET", "ENETUNREACH", "EHOSTUNREACH", "EPIPE"].includes(err.code) || err.message === "Opening handshake has timed out" || /^Unexpected server response: (502|503|504|522|523|524)$/.test(err.message)) && (ws.networkFailure = !0), this.onError(err));
+          this.ws === ws && (this.onDiagnostic(`Tunnel WebSocket error: ${/^[A-Z0-9_]{1,64}$/.test(err.code || "") ? err.code : "WebSocket error"}`), /^Unexpected server response: (401|403)$/.test(err.message) ? (this.routeCache?.clear(), this.shouldReconnect = !1, err.code = "EUNAUTHORIZED") : err.message === "Unexpected server response: 429" || err.code === "ERATELIMIT" ? rateLimited = !0 : (["ENOTFOUND", "EAI_AGAIN", "ETIMEDOUT", "ECONNREFUSED", "ECONNRESET", "ENETUNREACH", "EHOSTUNREACH", "EPIPE"].includes(err.code) || err.message === "Opening handshake has timed out" || /^Unexpected server response: (502|503|504|522|523|524)$/.test(err.message)) && (ws.networkFailure = !0), this.onError(err));
         });
       }
       _handleControlMessage(msg) {
@@ -3858,7 +3928,13 @@ var require_tunnel_client = __commonJS({
             return;
           }
           if (!(!this.dataTransportSelected && msg.type !== MSG.TUNNEL_ASSIGNED && msg.type !== MSG.TUNNEL_ERROR && msg.type !== MSG.PING)) {
-            if (msg.type === MSG.TUNNEL_ASSIGNED && msg.tunnelType != null && msg.tunnelType !== this.tunnelType && (msg = { type: MSG.TUNNEL_ERROR, message: "Server assigned a different tunnel type." }), msg.type === MSG.TUNNEL_ASSIGNED && this.publicPort && (msg.tunnelType !== "tcp" || msg.tcpPort !== this.publicPort || msg.tcpPortReserved !== !0) && (msg = { type: MSG.TUNNEL_ERROR, message: "Server did not confirm the reserved public TCP port. Update the server and check the access key reservation." }), msg.type === MSG.TUNNEL_ASSIGNED) {
+            if (msg.type === MSG.TUNNEL_ASSIGNED && msg.tunnelType != null && msg.tunnelType !== this.tunnelType && (msg = { type: MSG.TUNNEL_ERROR, message: "Server assigned a different tunnel type." }), msg.type === MSG.TUNNEL_ASSIGNED && this.publicPort && (msg.tunnelType !== "tcp" || msg.tcpPort !== this.publicPort || msg.tcpPortReserved !== !0) && (msg = { type: MSG.TUNNEL_ERROR, message: "Server did not confirm the reserved public TCP port. Update the server and check the access key reservation." }), this.ws.region && this.tunnelType === "tcp" && !this.dataTransportSelected && (msg.type === MSG.TUNNEL_ERROR && msg.code === "EREGIONTCP" || msg.type === MSG.TUNNEL_ASSIGNED && (!this.ws.probeConnected || !msg.tcpProbeSeen || msg.tcpPort !== this.ws.probePort || msg.publicHost !== this.ws.region.name))) {
+              let blocked = this.blockedRegions ||= /* @__PURE__ */ new Map();
+              for (let [ip, until] of blocked) until <= Date.now() && blocked.delete(ip);
+              blocked.set(this.ws.directPeer, Date.now() + 3e4), this.ws.tunnelFailure = msg.message || "Regional TCP check failed. Trying another server.", this.ws.terminate();
+              return;
+            }
+            if (msg.type === MSG.TUNNEL_ASSIGNED) {
               let version = msg.dataTransportVersion == null ? 1 : msg.dataTransportVersion, resetAck = version === DATA_TRANSPORT_VERSION && this.tcpResetAck && msg.tcpResetAck === !0;
               if (this.dataTransportSelected && version !== this.dataTransportVersion || this.dataTransportSelected && resetAck !== supportsTcpResetAck(this.ws) || !this.dataTransportVersions.includes(version)) {
                 this.shouldReconnect = !1, this.ws.close(1002, "Unsupported data transport"), this.onError(Object.assign(new Error("Server selected an unsupported data transport."), { code: "ETUNNELSETUP" }));
@@ -3872,7 +3948,7 @@ var require_tunnel_client = __commonJS({
             if (receiveControl(this.ws, msg))
               switch (msg.type) {
                 case MSG.TUNNEL_ASSIGNED:
-                  clearTimeout(this.ws.setupTimer), this.ws.probe?.destroy(), this.ws.directPeer && !this.ws.cachedRoute ? this.routeCache?.remember(this.ws.directPeer) : this.ws.directPeer || this.routeCache?.clear(), this.connected = !0, this._watchServer(this.ws), this.reconnectAttempts = 0, this.subdomain = msg.subdomain, this.url = msg.url, this.onConnected({
+                  clearTimeout(this.ws.setupTimer), this.ws.probe?.destroy(), this.ws.directPeer && !this.ws.cachedRoute ? this.routeCache?.remember(this.ws.directPeer) : this.ws.directPeer || this.routeCache?.clear(), this.connected = !0, this.failedRegion = null, this._watchServer(this.ws), this.reconnectAttempts = 0, this.subdomain = msg.subdomain, this.url = msg.url, this.onConnected({
                     subdomain: msg.subdomain,
                     publicHost: msg.publicHost || "",
                     publishDomain: msg.publishDomain || this.publishDomain || "",
@@ -3880,6 +3956,7 @@ var require_tunnel_client = __commonJS({
                     url: msg.url,
                     tunnelType: msg.tunnelType,
                     usingFallback: this.useFallback || !!this.ws.cachedRoute,
+                    region: this.ws.region,
                     tcpCheck: this.ws.probe && msg.tcpPort === this.ws.probePort && msg.publicHost === this.ws.probeHost ? msg.tcpProbeSeen === !0 && this.ws.probeConnected ? "passed" : "failed" : "unchecked",
                     dataTransportVersion: this.dataTransportVersion,
                     tcpResetAck: supportsTcpResetAck(this.ws)
@@ -4153,8 +4230,8 @@ var require_startup_runner = __commonJS({
         onWaiting: (target, reason) => {
           stopped || update({ status: "connecting", url: "", error: clean(`Waiting for ${target} (${reason}). Retrying automatically.`) });
         },
-        onConnected: ({ url, dataTransportVersion, tcpResetAck, usingFallback, tcpCheck }) => {
-          stopped || (update({ status: "online", url: clean(url), error: null, dataTransportVersion, tcpResetAck, tcpCheck }), profile.tunnelType === "tcp" && log(`tcp-check=${tcpCheck || "unchecked"}`), usingFallback && log("Using fallback route"), log(`transport=${dataTransportVersion} tcp-reset-ack=${tcpResetAck ? "on" : "off (peer does not support it)"}`));
+        onConnected: ({ url, dataTransportVersion, tcpResetAck, usingFallback, tcpCheck, region }) => {
+          stopped || (update({ status: "online", url: clean(url), error: null, dataTransportVersion, tcpResetAck, tcpCheck, region }), profile.tunnelType === "tcp" && log(`tcp-check=${tcpCheck || "unchecked"}`), usingFallback && log("Using fallback route"), log(`transport=${dataTransportVersion} tcp-reset-ack=${tcpResetAck ? "on" : "off (peer does not support it)"}`));
         },
         onDiagnostic: log,
         onDisconnected: (info) => {
@@ -4433,7 +4510,7 @@ PrivateTunnel ${CLIENT_VERSION} · Termux / Node.js 22.12+
         routeCachePath: configPath() + ".route",
         clientId: buildTunnelProfileClientId(config.clientId, profile),
         onWaiting: (target, reason) => ui.setWaiting(target, reason),
-        onConnected: ({ url, tunnelType, usingFallback, tcpCheck }) => ui.setConnected(url, targetOf(profile), tunnelType, usingFallback, tcpCheck),
+        onConnected: ({ url, tunnelType, usingFallback, tcpCheck, region }) => ui.setConnected(url, targetOf(profile), tunnelType, usingFallback, tcpCheck, region),
         onDisconnected: (info) => ui.setDisconnected(info?.message),
         onRequest: (info) => ui.addRequest(info),
         onError: (error) => {
@@ -4475,7 +4552,7 @@ PrivateTunnel ${CLIENT_VERSION} · Termux / Node.js 22.12+
           let entries2 = startup.status();
           entries2.length || console.log("No boot tunnels. Run node ptunnel.js tcp 22 --startup.");
           for (let entry of entries2)
-            console.log(`${entry.id}  ${entry.tunnelType} ${entry.localHost}:${entry.localPort}  ${entry.installed ? entry.status : "installation missing"}`), entry.url && console.log(`Public: ${entry.url}`), entry.status === "online" && entry.tunnelType === "tcp" && console.log(TunnelUI.tcpCheckText(entry.tcpCheck)), entry.error && console.log(`Error: ${entry.error}`), entry.status === "online" && console.log(`Worker version: ${entry.workerVersion || "unknown (reinstall the boot job)"}; data transport: ${entry.dataTransportVersion || "unknown"}; TCP reset ACK: ${entry.tcpResetAck ? "on" : "off"}`), console.log(`Provider: ${entry.provider}
+            console.log(`${entry.id}  ${entry.tunnelType} ${entry.localHost}:${entry.localPort}  ${entry.installed ? entry.status : "installation missing"}`), entry.url && console.log(`Public: ${entry.url}`), entry.region && console.log(`Region: ${entry.region.name} · ${entry.region.ms} ms`), entry.status === "online" && entry.tunnelType === "tcp" && console.log(TunnelUI.tcpCheckText(entry.tcpCheck)), entry.error && console.log(`Error: ${entry.error}`), entry.status === "online" && console.log(`Worker version: ${entry.workerVersion || "unknown (reinstall the boot job)"}; data transport: ${entry.dataTransportVersion || "unknown"}; TCP reset ACK: ${entry.tcpResetAck ? "on" : "off"}`), console.log(`Provider: ${entry.provider}
 Log: ${entry.logPath}
 ${entry.note}`);
           return;

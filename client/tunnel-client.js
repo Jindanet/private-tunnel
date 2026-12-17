@@ -5,7 +5,7 @@ const { MSG, PROTOCOL_VERSION, DATA_TRANSPORT_VERSION, TCP_END, FRAME_REQUEST_BO
   selectTransport, getTransportVersion, supportsTcpResetAck, receiveControl, decodeDataFrame, sendControl, sendData, writeFrame, discardFrame, cancelStream } = require('../shared/tunnel-v4');
 const { createForwardRequest, formatLocalTarget } = require('./local-forwarder');
 const { requireSecureServerWebSocketUrl } = require('./server-url');
-const { watchServerRoute, createRouteCache, lookupWithCache, isPublicPeer } = require('./server-route');
+const { watchServerRoute, createRouteCache, lookupWithCache, isPublicPeer, createRegionRoute } = require('./server-route');
 
 class TunnelClient {
   constructor(options) {
@@ -93,6 +93,8 @@ class TunnelClient {
     const url = new URL(this.serverUrl);
     url.searchParams.delete('token');
     const fallback = this.useFallback && this.fallbackIp;
+    const region = !fallback && createRegionRoute(url, { cache: this.routeCache, publishDomain: this.publishDomain,
+      avoid: this.failedRegion, tunnelType: this.tunnelType, publicPort: this.publicPort, blocked: this.blockedRegions });
     let cached = false;
     let rateLimited = false;
     this.dataTransportVersion = 1;
@@ -100,6 +102,7 @@ class TunnelClient {
     const ws = this.ws = new WebSocket(url, {
       headers: this.token ? { Authorization: `Bearer ${this.token}` } : {},
       ...(this.routeCache?.address() && { lookup: lookupWithCache(this.routeCache, () => { cached = true; }) }),
+      ...(region && { lookup: region.lookup }),
       // Override only the dial address. Host, TLS SNI and certificate verification keep the original name.
       ...(fallback && {
         family: net.isIP(fallback),
@@ -122,10 +125,11 @@ class TunnelClient {
     ws.once('upgrade', (response) => {
       response.socket.setKeepAlive?.(true, 15000);
       if (fallback) return;
-      ws.cachedRoute = cached;
+      ws.cachedRoute = cached || region?.cached;
+      if (region?.selected) ws.region = { name: region.selected.name, ms: region.selected.ms };
       if (url.protocol === 'wss:' && response.socket.authorized && !response.headers['cf-ray']) {
         ws.directPeer = response.socket.remoteAddress;
-        if (this.tunnelType === 'tcp' && isPublicPeer(ws.directPeer)) ws.probeHost = url.hostname;
+        if (this.tunnelType === 'tcp' && isPublicPeer(ws.directPeer)) ws.probeHost = ws.region?.name || url.hostname;
       }
       const stop = watchServerRoute(url, response, this.token, (reason) => {
         if (this.ws !== ws || !this.shouldReconnect || ws.readyState !== ws.OPEN) return;
@@ -175,6 +179,7 @@ class TunnelClient {
     });
 
     this.ws.on('close', (code) => {
+      if (region) region.stop();
       clearTimeout(ws.setupTimer);
       ws.probe?.destroy();
       if (this.ws !== ws) return;
@@ -193,6 +198,7 @@ class TunnelClient {
       }
       if (this.shouldReconnect) {
         if (!ws.retrySameRoute) {
+          if (region?.selected && !rateLimited) this.failedRegion = region.selected;
           this.useFallback = Boolean(this.fallbackIp && !fallback && !rateLimited
             && (ws.networkFailure || (code === 1006 && this.dataTransportSelected && !ws.tunnelFailure)));
         }
@@ -211,7 +217,7 @@ class TunnelClient {
         this.routeCache?.clear();
         this.shouldReconnect = false;
         err.code = 'EUNAUTHORIZED';
-      } else if (err.message === 'Unexpected server response: 429') {
+      } else if (err.message === 'Unexpected server response: 429' || err.code === 'ERATELIMIT') {
         rateLimited = true;
       } else if (['ENOTFOUND', 'EAI_AGAIN', 'ETIMEDOUT', 'ECONNREFUSED', 'ECONNRESET', 'ENETUNREACH', 'EHOSTUNREACH', 'EPIPE'].includes(err.code)
         || err.message === 'Opening handshake has timed out'
@@ -245,6 +251,17 @@ class TunnelClient {
       && (msg.tunnelType !== 'tcp' || msg.tcpPort !== this.publicPort || msg.tcpPortReserved !== true)) {
       msg = { type: MSG.TUNNEL_ERROR, message: 'Server did not confirm the reserved public TCP port. Update the server and check the access key reservation.' };
     }
+    if (this.ws.region && this.tunnelType === 'tcp' && !this.dataTransportSelected &&
+      (msg.type === MSG.TUNNEL_ERROR && msg.code === 'EREGIONTCP' ||
+        msg.type === MSG.TUNNEL_ASSIGNED && (!this.ws.probeConnected || !msg.tcpProbeSeen ||
+          msg.tcpPort !== this.ws.probePort || msg.publicHost !== this.ws.region.name))) {
+      const blocked = this.blockedRegions ||= new Map();
+      for (const [ip, until] of blocked) if (until <= Date.now()) blocked.delete(ip);
+      blocked.set(this.ws.directPeer, Date.now() + 30000);
+      this.ws.tunnelFailure = msg.message || 'Regional TCP check failed. Trying another server.';
+      this.ws.terminate();
+      return;
+    }
     if (msg.type === MSG.TUNNEL_ASSIGNED) {
       const version = msg.dataTransportVersion == null ? 1 : msg.dataTransportVersion;
       const resetAck = version === DATA_TRANSPORT_VERSION && this.tcpResetAck && msg.tcpResetAck === true;
@@ -269,6 +286,7 @@ class TunnelClient {
         if (this.ws.directPeer && !this.ws.cachedRoute) this.routeCache?.remember(this.ws.directPeer);
         else if (!this.ws.directPeer) this.routeCache?.clear();
         this.connected = true;
+        this.failedRegion = null;
         this._watchServer(this.ws);
         this.reconnectAttempts = 0;
         this.subdomain = msg.subdomain;
@@ -281,6 +299,7 @@ class TunnelClient {
           url: msg.url,
           tunnelType: msg.tunnelType,
           usingFallback: this.useFallback || Boolean(this.ws.cachedRoute),
+          region: this.ws.region,
           tcpCheck: this.ws.probe && msg.tcpPort === this.ws.probePort && msg.publicHost === this.ws.probeHost
             ? (msg.tcpProbeSeen === true && this.ws.probeConnected ? 'passed' : 'failed') : 'unchecked',
           dataTransportVersion: this.dataTransportVersion,

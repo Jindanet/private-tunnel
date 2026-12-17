@@ -365,6 +365,7 @@ function renderClientKeys(){
   el('deviceVisitorShow').textContent=t(el('deviceVisitorSecret').type==='password'?'showKey':'hideKey');
 }
 async function loadClientKeys(){
+  if(overview?.snippets?.regionReplica)return;
   if(clientKeysLoading||clientKeysBusy)return;
   clientKeysLoading=true;clientKeysMessage='clientKeysLoading';renderClientKeys();
   try{

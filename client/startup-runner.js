@@ -81,8 +81,8 @@ function runStartup(profilePath, { Client = TunnelClient, intervalMs = 3000, boo
     onWaiting: (target, reason) => {
       if (!stopped) update({ status: 'connecting', url: '', error: clean(`Waiting for ${target} (${reason}). Retrying automatically.`) });
     },
-    onConnected: ({ url, dataTransportVersion, tcpResetAck, usingFallback, tcpCheck }) => { if (!stopped) {
-      update({ status: 'online', url: clean(url), error: null, dataTransportVersion, tcpResetAck, tcpCheck });
+    onConnected: ({ url, dataTransportVersion, tcpResetAck, usingFallback, tcpCheck, region }) => { if (!stopped) {
+      update({ status: 'online', url: clean(url), error: null, dataTransportVersion, tcpResetAck, tcpCheck, region });
       if (profile.tunnelType === 'tcp') log(`tcp-check=${tcpCheck || 'unchecked'}`);
       if (usingFallback) log('Using fallback route');
       log(`transport=${dataTransportVersion} tcp-reset-ack=${tcpResetAck ? 'on' : 'off (peer does not support it)'}`);

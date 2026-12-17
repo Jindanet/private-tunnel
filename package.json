@@ -16,6 +16,7 @@
   "scripts": {
     "pretest": "node node_modules/electron/install.js",
     "test": "node --test",
+    "setup": "node scripts/setup.js",
     "server": "node server/index.js",
     "client": "node client/bin/ptunnel.js",
     "build:termux": "node scripts/build-termux-client.js",

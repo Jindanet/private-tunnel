@@ -137,6 +137,18 @@ async function browserRun() {
 
     await evaluate(() => document.querySelector('[data-tab="settings"]').click());
     await until(() => !document.getElementById('clientKeysRefresh').disabled);
+    await evaluate(() => {
+      document.getElementById('regionName').value='sg.example.test';
+      document.getElementById('regionForm').requestSubmit();
+    });
+    await until(() => document.querySelector('#regionList button'));
+    assert.ok(await evaluate(() => {
+      const code=document.getElementById('regionCode');
+      return code.type==='password' && code.value.startsWith('connect.example.test|https://test.example.ts.net|sg.example.test|ptk_');
+    }));
+    await evaluate(() => document.querySelector('#regionList button').click());
+    await approve('sg.example.test');
+    await until(() => !document.querySelector('#regionList button') && !document.getElementById('regionCode').value);
     assert.equal(await evaluate(() => document.getElementById('clientTcpIssueMode').value),'dynamic');
     await evaluate(() => {
       document.querySelector('[data-lang="en"]').click();
@@ -427,7 +439,6 @@ if (process.argv.includes('--dashboard-ui-browser')) {
       PRIMARY_DOMAIN:'127.0.0.1',TUNNEL_DOMAIN:'apps.example.test',TUNNEL_TOKEN:'admin-ui-test-key-at-least-32-characters',DASHBOARD_PASSWORD:'dashboard-ui-test-password'});
     const db = require('../server/db');
     const {createDashboard} = require('../server/dashboard');
-    const {createAccessKeyStore} = require('../server/access-keys');
     await db.initDatabase();
     const config = await db.getServerSettings();
     // Populate the retained request counter through the real temporary database.
@@ -443,7 +454,11 @@ if (process.argv.includes('--dashboard-ui-browser')) {
     const tcpTunnel = {...tunnel, tunnelType:'tcp', label:'ssh', publicHost:'apps.example.test', publishDomain:'apps.example.test',
       publicUrl:'apps.example.test:30001', tcpPort:30001, localPort:22};
     const tunnels = [tunnel, tcpTunnel, {...tcpTunnel, label:'ssh-alt', publicUrl:'', tcpPort:30002, localPort:8022}];
-    const server = createDashboard({getLiveTunnels:()=>tunnels},config,{accessKeyStore:createAccessKeyStore({dataDir:testDir,tcpAllowedPorts:'30000-30009'}),ports:{wsPort:8080,dashboardPort:8081,proxyPort:8082}});
+    const { createPublisher, regionConfig } = require('../server/regions');
+    config.regionHost = 'connect.example.test';
+    const regions = createPublisher(regionConfig({REGION_HOST:config.regionHost,REGION_SYNC_URL:'https://test.example.ts.net'}),config,
+      {dataDir:testDir,tcpAllowedPorts:'30000-30009'});
+    const server = createDashboard({getLiveTunnels:()=>tunnels},config,{regions,accessKeyStore:regions.keys,ports:{wsPort:8080,dashboardPort:8081,proxyPort:8082}});
     await new Promise((resolve)=>server.listen(0,'127.0.0.1',resolve));
     let observedLoginOrigin='';
     server.on('request',(req)=>{if(req.method==='POST'&&req.url.endsWith('/login'))observedLoginOrigin=req.headers.origin;});
