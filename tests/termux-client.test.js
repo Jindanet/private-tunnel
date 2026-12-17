@@ -165,8 +165,19 @@ test('standalone help, setup flags, status and reset work without any dependenci
   assert.equal(status.status, 0, status.stderr);
   assert.match(status.stdout, /saved, hidden/);
   assert.ok(!status.stdout.includes(TOKEN));
+  assert.equal(run(['init', '--fallback-ip', '100.80.0.42']).status, 0);
+  assert.match(run(['status']).stdout, /Fallback IP: 100\.80\.0\.42/);
+  assert.equal(run(['init', '--server', 'new.example.com']).status, 1);
+  assert.equal(loadConfig(f.config).serverUrl, connection('admin.example.com', TOKEN).serverUrl);
+  assert.equal(run(['init', '--server', 'new.example.com', '--token', TOKEN]).status, 0);
+  assert.equal(loadConfig(f.config).fallbackIp, undefined);
+  assert.equal(run(['init', '--fallback-ip', 'fd00::42']).status, 0);
+  assert.equal(run(['init', '--fallback-ip', 'off']).status, 0);
+  assert.equal(loadConfig(f.config).fallbackIp, undefined);
   const prior = fs.readFileSync(f.config, 'utf8');
   for (const args of [
+    ['init', '--fallback-ip', 'other.example.com'], ['tcp', '22', '--fallback-ip', '100.80.0.42'],
+    ['init', '--server', 'ws://localhost', '--token', TOKEN, '--fallback-ip', '100.80.0.42'],
     ['http', '3000junk'], ['tcp', '25565', '--root'], ['--server', 'other.example.com', 'http', '3000'],
     ['http', '3000', '--subdomain', 'a.example.com'], ['http', '3000', '--subdomain', '  '],
     ['http', '3000', '--root', '--subdomain', 'my-app'], ['tcp', '25565', '--subdomain', 'my-app'],

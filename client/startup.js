@@ -45,7 +45,7 @@ function execute(command, args, { interactive = false, env = process.env } = {})
 }
 
 function validateProfile(profile) {
-  const serverUrl = requireSecureServerWebSocketUrl(profile.serverUrl);
+  const serverUrl = requireSecureServerWebSocketUrl(profile.serverUrl, profile.fallbackIp);
   if (new URL(serverUrl).search || !/^[\x21-\x7e]{32,4096}$/.test(profile.token || '')) throw new Error('Save a valid server address and access key before enabling startup.');
   if (!['http', 'tcp'].includes(profile.tunnelType) || !Number.isInteger(profile.localPort) || profile.localPort < 1 || profile.localPort > 65535) throw new Error('Save a valid HTTP/TCP target before enabling startup.');
   if (typeof profile.clientId !== 'string' || !profile.clientId || profile.clientId.length > 190) throw new Error('A saved client identity is required.');
@@ -53,7 +53,7 @@ function validateProfile(profile) {
   if (/[\x00-\x20\x7f]/.test(localHost) || localHost.length > 253) throw new Error('Invalid local host.');
   const publicPort = parsePublicTcpPort(profile.publicPort);
   if (publicPort && profile.tunnelType !== 'tcp') throw new Error('A public TCP port requires a TCP tunnel.');
-  return { serverUrl, token: profile.token, clientId: profile.clientId, tunnelType: profile.tunnelType,
+  return { serverUrl, token: profile.token, fallbackIp: profile.fallbackIp, clientId: profile.clientId, tunnelType: profile.tunnelType,
     localHost, localPort: profile.localPort, publishDomain: String(profile.publishDomain || ''),
     publishMode: profile.publishMode === 'root' ? 'root' : 'subdomain', desiredSubdomain: String(profile.desiredSubdomain || ''),
     ...(publicPort ? { publicPort } : {}) };

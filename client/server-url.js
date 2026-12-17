@@ -1,3 +1,4 @@
+const { isIP } = require('node:net');
 const DEFAULT_TUNNEL_WS_PATH = '/_private-tunnel/ws';
 
 function normalizeServerWebSocketUrl(value) {
@@ -22,7 +23,7 @@ function normalizeServerWebSocketUrl(value) {
   }
 }
 
-function requireSecureServerWebSocketUrl(value) {
+function requireSecureServerWebSocketUrl(value, fallbackIp) {
   const normalized = normalizeServerWebSocketUrl(value);
   const url = new URL(normalized);
   if (!['ws:', 'wss:'].includes(url.protocol) || url.username || url.password || url.hash) {
@@ -32,6 +33,10 @@ function requireSecureServerWebSocketUrl(value) {
     const error = new Error('Use wss:// for a remote server. Unencrypted ws:// is allowed only on localhost.');
     error.code = 'EINSECURETRANSPORT';
     throw error;
+  }
+  if (fallbackIp !== undefined && (url.protocol !== 'wss:' || isIP(url.hostname.replace(/^\[|\]$/g, ''))
+    || typeof fallbackIp !== 'string' || !isIP(fallbackIp) || fallbackIp.includes('%'))) {
+    throw new Error('A fallback IP requires a WSS server hostname and a plain IPv4 or IPv6 address.');
   }
   return url.toString();
 }

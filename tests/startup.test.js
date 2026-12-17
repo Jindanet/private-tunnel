@@ -129,6 +129,8 @@ test('installation confirms elevation, saves only metadata and retains recoverab
 });
 
 test('missing installer receipt and invalid profiles cannot claim successful boot installation', async (t) => {
+  assert.equal(validateProfile({...PROFILE, fallbackIp:'100.80.0.42'}).fallbackIp, '100.80.0.42');
+  assert.throws(()=>validateProfile({...PROFILE, serverUrl:'ws://localhost', fallbackIp:'100.80.0.42'}));
   const directory=fixture(t);
   const boot=manager(directory,process.platform,{run:async()=>''});
   await assert.rejects(boot.enable(PROFILE),/not confirmed/);

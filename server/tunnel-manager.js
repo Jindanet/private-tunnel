@@ -52,7 +52,8 @@ class TunnelManager {
       const message = error && error.message ? error.message : 'Tunnel error';
       console.error('[TunnelManager] Control error:', message);
       if (!closed && ws.readyState === ws.OPEN) {
-        sendControl(ws, { type: MSG.TUNNEL_ERROR, message });
+        sendControl(ws, { type: MSG.TUNNEL_ERROR, message,
+          ...(error?.code === 'ETUNNELBUSY' ? { code: 'ETUNNELBUSY' } : {}) });
       }
     };
     const setTunnelKey = (tunnelKey) => {
@@ -1021,7 +1022,11 @@ class TunnelManager {
           this.tcpBindings.delete(server);
           if (error.code === 'EADDRINUSE' || error.code === 'EACCES') {
             if (fixedPort) {
-              finish(new Error(`Reserved public TCP port ${fixedPort} is unavailable.`));
+              const busy = new Error(`Reserved public TCP port ${fixedPort} is unavailable.`);
+              const owner = this.tunnels.get(`tcp:${fixedPort}`);
+              if (error.code === 'EADDRINUSE' && keyId && owner?.ws.tunnelPrincipal?.id === keyId
+                && owner.clientId === tunnel.clientId) busy.code = 'ETUNNELBUSY';
+              finish(busy);
               return;
             }
             // Windows can reserve/exclude a port even without an active listener.

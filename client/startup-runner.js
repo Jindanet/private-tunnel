@@ -77,8 +77,9 @@ function runStartup(profilePath, { Client = TunnelClient, intervalMs = 3000, boo
   }
   function update(next) { state = { ...state, ...next }; save(); log(`${state.status} ${state.error || state.url}`); }
   const client = new Client({ ...profile,
-    onConnected: ({ url, dataTransportVersion, tcpResetAck }) => { if (!stopped) {
+    onConnected: ({ url, dataTransportVersion, tcpResetAck, usingFallback }) => { if (!stopped) {
       update({ status: 'online', url: clean(url), error: null, dataTransportVersion, tcpResetAck });
+      if (usingFallback) log('Using fallback route');
       log(`transport=${dataTransportVersion} tcp-reset-ack=${tcpResetAck ? 'on' : 'off (peer does not support it)'}`);
     } },
     onDiagnostic: log,

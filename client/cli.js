@@ -8,7 +8,7 @@ const crypto = require('node:crypto');
 const readline = require('node:readline/promises');
 const { Writable } = require('node:stream');
 const { parsePublicTcpPort } = require('../shared/protocol');
-const { requireSecureServerWebSocketUrl } = require('./server-url');
+const { normalizeServerWebSocketUrl, requireSecureServerWebSocketUrl } = require('./server-url');
 const { formatLocalTarget } = require('./local-forwarder');
 const TunnelUI = require('./ui');
 const { createStartupManager } = require('./startup');
@@ -42,14 +42,14 @@ function saveConfig(filename, data) {
   }
 }
 
-function connection(server, token) {
-  const serverUrl = requireSecureServerWebSocketUrl(server);
+function connection(server, token, fallbackIp) {
+  const serverUrl = requireSecureServerWebSocketUrl(server, fallbackIp);
   if (new URL(serverUrl).search) throw new Error('Server URL must not contain query parameters. Enter the access key separately.');
   const key = String(token || '').trim();
   if (!/^[\x21-\x7e]{32,4096}$/.test(key) || /^(?:your|replace|change|example)[-_]/i.test(key)) {
     throw new Error('Enter the access key from your administrator (32–4096 characters, no spaces).');
   }
-  return { serverUrl, token: key };
+  return { serverUrl, token: key, fallbackIp };
 }
 
 function parseTarget(value) {
@@ -130,7 +130,7 @@ function parseArgs(argv) {
     else if (arg === '--plain') options.plain = true;
     else if (arg === '--startup') options.startup = true;
     else if (arg === '--dry-run') options.dryRun = true;
-    else if (['--server', '--token', '--domain', '--subdomain', '--public-port'].includes(arg)) {
+    else if (['--server', '--token', '--fallback-ip', '--domain', '--subdomain', '--public-port'].includes(arg)) {
       const value = argv[++i];
       if (!value || value.startsWith('-')) throw new Error(`${arg} requires a value.`);
       options[arg.slice(2)] = value;
@@ -182,8 +182,9 @@ async function configure(config, { full = true, prompt = new Prompt() } = {}) {
     let next;
     while (!next) {
       const server = await prompt.ask('เซิร์ฟเวอร์ / Server', config.serverUrl || '');
-      const key = await prompt.ask(config.token ? 'กุญแจ / Access key (Enter = keep saved key)' : 'กุญแจ / Access key (hidden)', '', true);
-      try { next = { ...config, ...connection(server, key || config.token) }; }
+      const saved = normalizeServerWebSocketUrl(server) === config.serverUrl ? config : {};
+      const key = await prompt.ask(saved.token ? 'กุญแจ / Access key (Enter = keep saved key)' : 'กุญแจ / Access key (hidden)', '', true);
+      try { next = { ...config, ...connection(server, key || saved.token, saved.fallbackIp) }; }
       catch (error) { console.error(error.message); }
     }
     if (full) {
@@ -234,6 +235,7 @@ PrivateTunnel ${CLIENT_VERSION} · Termux / Node.js 22.12+
   node ptunnel.js status          ดูค่าที่บันทึก / Show profile (key hidden)
   node ptunnel.js reset           ล้างการตั้งค่า / Clear saved settings
   node ptunnel.js init --server admin.example.com --token YOUR_ACCESS_KEY
+  node ptunnel.js init --fallback-ip <IP|off>  Alternate route to the same WSS server
 
   --plain                        Line-by-line logs without dashboard or colors
   --version                      Show the client release version
@@ -247,9 +249,9 @@ function startTunnel(config, profile, options) {
   const TunnelClient = require('./tunnel-client');
   const ui = new TunnelUI({ plain: options.plain, localTarget: targetOf(profile), tunnelType: profile.tunnelType });
   const client = new TunnelClient({
-    ...connection(config.serverUrl, config.token), ...profile,
+    ...connection(config.serverUrl, config.token, config.fallbackIp), ...profile,
     clientId: buildTunnelProfileClientId(config.clientId, profile),
-    onConnected: ({ url, tunnelType }) => ui.setConnected(url, targetOf(profile), tunnelType),
+    onConnected: ({ url, tunnelType, usingFallback }) => ui.setConnected(url, targetOf(profile), tunnelType, usingFallback),
     onDisconnected: (info) => ui.setDisconnected(info?.message),
     onRequest: (info) => ui.addRequest(info),
     onError: (error) => {
@@ -293,6 +295,7 @@ async function main(argv = process.argv.slice(2)) {
   let config = loadConfig(filename);
   const startup = createStartupManager({ configPath: filename });
   const command = positional[0];
+  if (options['fallback-ip'] && command !== 'init') throw new Error('Use init --fallback-ip <IP|off> to change the server route.');
   const hasPublishOptions = Boolean(options.domain || options.root || options.subdomain || options['public-port']);
   if (command === 'startup') {
     if (options.server || options.token || hasPublishOptions || options.startup) throw new Error('Startup commands use saved profiles. Configure the server and target first.');
@@ -313,7 +316,7 @@ async function main(argv = process.argv.slice(2)) {
     if (action === 'install' && positional.length === 2) {
       const profile = savedTunnel(config);
       if (!profile || !config.clientId) throw new Error('Save a tunnel first, e.g. node ptunnel.js tcp 22.');
-      const result = await startup.enable({ ...connection(config.serverUrl, config.token), ...profile, clientId: buildTunnelProfileClientId(config.clientId, profile) }, { dryRun: options.dryRun });
+      const result = await startup.enable({ ...connection(config.serverUrl, config.token, config.fallbackIp), ...profile, clientId: buildTunnelProfileClientId(config.clientId, profile) }, { dryRun: options.dryRun });
       console.log(JSON.stringify(result, null, 2));
       return;
     }
@@ -340,21 +343,25 @@ async function main(argv = process.argv.slice(2)) {
   if ((profileCommand || settingConnection) && hasPublishOptions) throw new Error('Public address options belong to tunnel commands.');
   if (command === 'status') {
     console.log(`Config: ${filename}\nServer: ${config.serverUrl || '(not set)'}\nAccess key: ${config.token ? '(saved, hidden)' : '(not set)'}`);
+    if (config.fallbackIp) console.log(`Fallback IP: ${config.fallbackIp}`);
     const saved = savedTunnel(config);
     console.log(`Tunnel: ${saved ? `${saved.tunnelType} ${targetOf(saved)}` : '(not set)'}`);
     return;
   }
   if (command === 'reset') {
     if (startup.status().length) throw new Error('Remove boot services with startup remove all before resetting the saved profile.');
-    delete config.serverUrl; delete config.token; delete config.lastTunnel;
+    delete config.serverUrl; delete config.token; delete config.fallbackIp; delete config.lastTunnel;
     saveConfig(filename, config);
     console.log('Profile reset. Run node ptunnel.js to set up again.');
     return;
   }
   if (!config.clientId) config.clientId = crypto.randomUUID();
   if (command === 'init' || settingConnection) {
-    config = settingConnection
-      ? { ...config, ...connection(options.server || config.serverUrl, options.token || config.token) }
+    const server = options.server || config.serverUrl;
+    const saved = normalizeServerWebSocketUrl(server) === config.serverUrl ? config : {};
+    const fallback = options['fallback-ip'] ?? saved.fallbackIp;
+    config = settingConnection || options['fallback-ip']
+      ? { ...config, ...connection(server, options.token || saved.token, fallback === 'off' ? undefined : fallback) }
       : await configure(config, { full: false });
     saveConfig(filename, config);
     console.log('Profile saved. Run node ptunnel.js to choose a tunnel, or node ptunnel.js http 3000.');
@@ -377,9 +384,10 @@ async function main(argv = process.argv.slice(2)) {
     profile = tunnelProfile(type, positional[0], options.domain, options.root, options.subdomain, options['public-port']);
     if (!config.serverUrl || !config.token) config = await configure(config, { full: false });
   }
-  Object.assign(config, connection(config.serverUrl, config.token), { lastTunnel: profile });
+  const credentials = connection(config.serverUrl, config.token, config.fallbackIp);
+  Object.assign(config, credentials, { lastTunnel: profile });
   if (options.startup) {
-    const serviceProfile = { ...connection(config.serverUrl, config.token), ...profile, clientId: buildTunnelProfileClientId(config.clientId, profile) };
+    const serviceProfile = { ...credentials, ...profile, clientId: buildTunnelProfileClientId(config.clientId, profile) };
     if (!options.dryRun) saveConfig(filename, config);
     const result = await startup.enable(serviceProfile, { dryRun: options.dryRun });
     console.log(options.dryRun ? 'Startup installation preview:' : 'Boot tunnel installed and started in the background.');

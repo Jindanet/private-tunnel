@@ -31,8 +31,10 @@ function timers() {
 class Socket extends EventEmitter {
   static CONNECTING = 0;
   static OPEN = 1;
-  constructor() {
+  constructor(url, options) {
     super();
+    this.url = url;
+    this.options = options;
     this.OPEN = Socket.OPEN;
     this.readyState = Socket.CONNECTING;
     this.bufferedAmount = 0;
@@ -156,7 +158,7 @@ function clientFixture(random = 0.5, netOverride = null, options = {}) {
   const math = Object.create(Math);
   math.random = () => random;
   vm.runInNewContext(fs.readFileSync(filename, 'utf8'), {
-    module, Buffer, URL, Math: math,
+    module, Buffer, URL, Math: math, process,
     require(name) {
       if (name === 'ws') return Socket;
       if (name === 'node:net' && netOverride) return netOverride;
@@ -231,11 +233,115 @@ test('a v4-only client rejects explicit and implicit selection of v1 as a termin
   }
 });
 
+test('setup has one absolute deadline even with pings, and cannot forward early traffic', () => {
+  const { client, time } = clientFixture(0.5, null, { tunnelType: 'tcp' });
+  client._handleTcpConnect = () => assert.fail('unassigned traffic reached the local port');
+  client.connect();
+  const ws = client.ws;
+  const deadline = ws.setupTimer;
+  assert.equal(deadline.delay, 15000);
+  ws.open();
+  ws.control({ type: MSG.PING });
+  ws.control({ type: MSG.TCP_CONNECT, connId: 'b0000000-0000-4000-8000-000000000003' });
+  assert.equal(ws.sent.at(-1).type, MSG.PONG);
+  assert.equal(client.connected, false);
+  time.fire(deadline);
+  assert.equal(ws.terminations, 1);
+  assert.ok(client.reconnectTimer);
+  client.disconnect();
+  assert.equal(time.timeouts.size, 0);
+});
+
+test('a network fault retries the same WSS hostname over the alternate IP and recovers on primary', async () => {
+  for (const [fallbackIp, family] of [['100.80.0.42', 4], ['fd00::42', 6]]) {
+    const { client, time } = clientFixture(0.5, null, {
+      serverUrl: 'wss://gateway.example.test:8443/custom', token: 'test-key', fallbackIp,
+    });
+    client.connect();
+    const primary = client.ws;
+    assert.equal(primary.options.lookup, undefined);
+    primary.emit('error', Object.assign(new Error('DNS unavailable'), { code: 'ENOTFOUND' }));
+    primary.close(1006);
+    time.fire(client.reconnectTimer);
+    const backup = client.ws;
+    assert.equal(backup.url.href, primary.url.href);
+    assert.equal(backup.options.headers.Authorization, 'Bearer test-key');
+    assert.equal(backup.options.rejectUnauthorized, true);
+    assert.equal(backup.options.family, family);
+    const result = await new Promise((resolve) => backup.options.lookup(backup.url.hostname, { family }, (...args) => resolve(args)));
+    assert.deepEqual(result, [null, fallbackIp, family]);
+    backup.open();
+    backup.control({ type: MSG.TUNNEL_ASSIGNED, tunnelType: 'http' });
+    assert.equal(client.connected, true);
+    assert.equal(time.timeouts.has(backup.setupTimer), false);
+    backup.close(1006);
+    time.fire(client.reconnectTimer);
+    assert.equal(client.ws.options.lookup, undefined);
+    client.disconnect();
+    assert.equal(time.timeouts.size, 0);
+  }
+});
+
+test('only a reconnect can wait for a stale reserved listener, with a bounded retry count on the working route', () => {
+  const options = { serverUrl: 'gateway.example.test', fallbackIp: '100.80.0.42', tunnelType: 'tcp', publicPort: 30001 };
+  const assigned = { type: MSG.TUNNEL_ASSIGNED, tunnelType: 'tcp', tcpPort: 30001,
+    tcpPortReserved: true, url: 'gateway.example.test:30001' };
+  const busy = { type: MSG.TUNNEL_ERROR, code: 'ETUNNELBUSY', message: 'Reserved port busy' };
+  const { client, time, errors } = clientFixture(0.5, null, options);
+  client.connect();
+  client.ws.open();
+  client.ws.control(assigned);
+  client.ws.close(1006);
+  for (let i = 0; i < 2; i++) {
+    time.fire(client.reconnectTimer);
+    assert.equal(client.useFallback, true);
+    client.ws.open();
+    client.ws.control(busy);
+    assert.ok(client.reconnectTimer);
+  }
+  time.fire(client.reconnectTimer);
+  client.ws.open();
+  client.ws.control(assigned);
+  assert.equal(client.connected, true);
+  assert.equal(client.reconnectAttempts, 0);
+  assert.equal(errors.length, 0);
+  client.ws.close(1006);
+  for (let i = 0; i < 11; i++) {
+    time.fire(client.reconnectTimer);
+    client.ws.open();
+    client.ws.control(busy);
+  }
+  assert.equal(errors[0].code, 'ETUNNELSETUP');
+  assert.equal(time.timeouts.size, 0);
+  const first = clientFixture(0.5, null, options);
+  first.client.connect();
+  first.client.ws.open();
+  first.client.ws.control(busy);
+  assert.equal(first.client.shouldReconnect, false);
+});
+
+test('certificate errors and access or rate limit rejections never select the alternate route', () => {
+  for (const error of [Object.assign(new Error('bad cert'), { code: 'ERR_TLS_CERT_ALTNAME_INVALID' }),
+    ...[401, 403, 429].map((code) => new Error('Unexpected server response: ' + code))]) {
+    const { client, time } = clientFixture(0.5, null, { serverUrl: 'gateway.example.test', fallbackIp: '100.80.0.42' });
+    client.connect();
+    client.ws.emit('error', error);
+    client.ws.close(1006);
+    assert.equal(client.useFallback, false);
+    if (/401|403/.test(error.message)) {
+      assert.equal(error.code, 'EUNAUTHORIZED');
+      assert.equal(time.timeouts.size, 0);
+    } else if (error.message.endsWith('429')) assert.ok(client.reconnectTimer.delay >= 60000);
+    client.disconnect();
+  }
+});
+
 test('a silent server is terminated locally and retried, while heartbeat refresh and disconnect clear the watchdog', () => {
   const f = clientFixture();
   f.client.connect();
   const ws = f.client.ws;
   ws.open();
+  ws.control({ type: MSG.TUNNEL_ASSIGNED, tunnelType: 'http' });
   const original = f.client.serverSilenceTimer;
   assert.equal(original.delay, 90000);
   ws.control({ type: MSG.PING });

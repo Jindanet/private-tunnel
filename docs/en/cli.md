@@ -69,3 +69,18 @@ Use interactive setup when avoiding a secret in shell history/process arguments.
 The CLI keeps a plaintext access key in `~/.ptunnel`, with mode `0600` on Unix. `PTUNNEL_CONFIG_PATH` can select another profile file. Protect the file and its backups. The desktop stores its own profile and uses the OS keyring instead; it can read a legacy CLI profile without rewriting that source file.
 
 Network loss triggers bounded retries with backoff and jitter. An interrupted request or TCP connection does not resume. Authentication rejection requires updating the key. Ctrl+C stops an interactive client; removing the boot job is necessary to prevent an installed service from starting again.
+
+## Optional backup route to the same server
+
+The CLI can reach a WSS hostname through a second IP, such as its [Tailscale address](https://tailscale.com/docs/reference/connection-types). Both machines need a working route. Allow the client to reach only the control port through the private network. The backup listener must enforce the same access rules and serve a trusted certificate for the original hostname on the same port and path. Keep the admin dashboard and unrelated TCP ports restricted.
+
+After setup, replace the example IP with the server's actual address.
+
+```bash
+ptunnel init --fallback-ip 100.80.0.42
+ptunnel tcp 62019
+```
+
+The client tries DNS first. A network failure, gateway timeout or stalled setup can trigger the alternate IP. Setup has a 15-second deadline. The hostname, TLS verification and access key stay the same. Certificate errors and HTTP 401, 403 or 429 never trigger a switch. A working backup connection stays up until it disconnects, then the client tries DNS again. Use `ptunnel status` to see the configured IP and `ptunnel init --fallback-ip off` to clear it. Reinstall existing boot jobs to refresh their copies. Changing the server URL requires entering a key again and clears the old backup IP.
+
+This protects the client-to-gateway route. Visitors still need a reachable gateway and local app. Reserve a fixed TCP port for your key before using `--public-port`. An updated gateway can identify a previous listener for the same key and profile so a reconnect can wait for it to close. A full gateway outage requires a second gateway and public traffic failover.

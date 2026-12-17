@@ -455,11 +455,11 @@ test('reserved TCP ports belong to their key even while offline, and a busy fixe
   const owners = new Map([[30000, alice.id], [30001, alice.id], [30002, bob.id]]);
   const accessKeyStore = { getTcpPorts: (id) => policies.get(id) ?? null, getTcpPortOwner: (port) => owners.get(port) };
 
-  async function open(manager, principal, requestedTcpPort) {
+  async function open(manager, principal, requestedTcpPort, clientId) {
     const ws = socket();
     ws.tunnelPrincipal = principal;
     manager.handleNewClient(ws, '127.0.0.1');
-    ws.control({ type: MSG.TUNNEL_OPEN, tunnelType: 'tcp', requestedTcpPort });
+    ws.control({ type: MSG.TUNNEL_OPEN, tunnelType: 'tcp', requestedTcpPort, clientId });
     await waitFor(() => ws.messages.length > 0, 'TCP open produced no result');
     return ws;
   }
@@ -469,12 +469,16 @@ test('reserved TCP ports belong to their key even while offline, and a busy fixe
   assert.match(wrongKey.messages[0].message, /not reserved for your access key/);
   const unspecified = await open(first.manager, alice);
   assert.equal(unspecified.messages[0].tcpPort, 30000);
-  const owner = await open(first.manager, alice, 30001);
+  const owner = await open(first.manager, alice, 30001, 'original');
   assert.equal(owner.messages[0].tcpPort, 30001);
   assert.equal(owner.messages[0].tcpPortReserved, true);
-  const duplicate = await open(first.manager, alice, 30001);
+  const duplicate = await open(first.manager, alice, 30001, 'original');
   assert.match(duplicate.messages[0].message, /30001 is unavailable/);
-  assert.deepEqual(first.listenAttempts, [30000, 30001, 30001]);
+  assert.equal(duplicate.messages[0].code, 'ETUNNELBUSY');
+  const unrelated = await open(first.manager, alice, 30001, 'different');
+  assert.equal(unrelated.messages[0].code, undefined);
+  assert.equal(first.manager.tunnels.get('tcp:30001').ws, owner);
+  assert.deepEqual(first.listenAttempts, [30000, 30001, 30001, 30001]);
   owner.close();
   unspecified.close();
 

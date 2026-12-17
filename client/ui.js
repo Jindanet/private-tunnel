@@ -143,14 +143,15 @@ class TunnelUI {
     this.lastLineCount = this.physicalRows(lines);
   }
 
-  setConnected(url, localTarget, tunnelType) {
+  setConnected(url, localTarget, tunnelType, usingFallback = false) {
     if (this.stopped) return;
     this.status = 'online'; this.url = clean(url);
     this.localTarget = clean(localTarget); this.tunnelType = tunnelType === 'tcp' ? 'tcp' : 'http';
-    this.error = ''; this.hint = '';
+    this.error = ''; this.hint = usingFallback ? 'Using fallback route · กำลังใช้เส้นทางสำรอง' : '';
     this.update(() => {
       this.line('ONLINE · กำลังแชร์', 32); this.line('Public address:', 32);
       this.line(this.url, 32); this.line(`Local: ${this.tunnelType} ${this.localTarget}`);
+      if (this.hint) this.line(this.hint, 33);
     });
   }
 

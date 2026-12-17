@@ -9,7 +9,9 @@ const { watchServerRoute } = require('./server-route');
 
 class TunnelClient {
   constructor(options) {
-    this.serverUrl = requireSecureServerWebSocketUrl(options.serverUrl);
+    this.serverUrl = requireSecureServerWebSocketUrl(options.serverUrl, options.fallbackIp);
+    this.fallbackIp = options.fallbackIp;
+    this.useFallback = false;
     this.token = options.token || null;
     this.localHost = options.localHost || 'localhost';
     this.localPort = options.localPort;
@@ -57,16 +59,34 @@ class TunnelClient {
     this.serverSilenceTimer = null;
     const url = new URL(this.serverUrl);
     url.searchParams.delete('token');
+    const fallback = this.useFallback && this.fallbackIp;
+    let rateLimited = false;
     this.dataTransportVersion = 1;
     this.dataTransportSelected = false;
     const ws = this.ws = new WebSocket(url, {
       headers: this.token ? { Authorization: `Bearer ${this.token}` } : {},
+      // Override only the dial address. Host, TLS SNI and certificate verification keep the original name.
+      ...(fallback && {
+        family: net.isIP(fallback),
+        lookup: (_host, options, done) => process.nextTick(done, null, fallback, options.family),
+      }),
+      rejectUnauthorized: true,
       handshakeTimeout: 10000,
       maxPayload: 1024 * 1024,
       perMessageDeflate: false,
     });
     const connectedAt = Date.now();
+    // Cover DNS and tunnel assignment too. Heartbeats cannot extend this deadline.
+    ws.setupTimer = setTimeout(() => {
+      if (this.ws !== ws || !this.shouldReconnect || this.dataTransportSelected) return;
+      ws.networkFailure = true;
+      ws.tunnelFailure = 'Tunnel setup timed out after 15 seconds.';
+      ws.terminate();
+    }, 15000);
+    ws.setupTimer.unref?.();
     ws.once('upgrade', (response) => {
+      response.socket.setKeepAlive?.(true, 15000);
+      if (fallback) return;
       const stop = watchServerRoute(url, response, this.token, (reason) => {
         if (this.ws !== ws || !this.shouldReconnect || ws.readyState !== ws.OPEN) return;
         ws.tunnelFailure = reason;
@@ -77,9 +97,6 @@ class TunnelClient {
 
     this.ws.on('open', () => {
       if (this.ws !== ws) return;
-      this.connected = true;
-      this._watchServer(ws);
-
       // Request a tunnel
       sendControl(this.ws, {
         type: MSG.TUNNEL_OPEN,
@@ -100,9 +117,9 @@ class TunnelClient {
 
     this.ws.on('message', (data, isBinary) => {
       if (this.ws !== ws || ws.readyState !== ws.OPEN) return;
-      this._watchServer(ws);
+      if (this.dataTransportSelected) this._watchServer(ws);
       if (isBinary) {
-        this._handleBinaryFrame(data);
+        if (this.dataTransportSelected) this._handleBinaryFrame(data);
       } else {
         try {
           const msg = JSON.parse(data.toString());
@@ -114,6 +131,7 @@ class TunnelClient {
     });
 
     this.ws.on('close', (code) => {
+      clearTimeout(ws.setupTimer);
       if (this.ws !== ws) return;
       clearTimeout(this.serverSilenceTimer);
       this.serverSilenceTimer = null;
@@ -128,20 +146,30 @@ class TunnelClient {
         return;
       }
       if (this.shouldReconnect) {
+        if (!ws.retrySameRoute) {
+          this.useFallback = Boolean(this.fallbackIp && !fallback && !rateLimited
+            && (ws.networkFailure || (code === 1006 && this.dataTransportSelected && !ws.tunnelFailure)));
+        }
         const cause = ws.tunnelFailure || 'WebSocket closed without a local failure reason';
         const message = `Tunnel WebSocket closed (code ${code}); ${cause}; uptime=${Math.round((Date.now() - connectedAt) / 1000)}s activeTCP=${activeTcp} transport=${this.dataTransportVersion}; active TCP sessions were closed.`;
         this.onDiagnostic(message);
         this.onDisconnected({ code, message });
-        this._reconnect();
+        this._reconnect(rateLimited ? 60000 : 0);
       }
     });
 
     this.ws.on('error', (err) => {
       if (this.ws !== ws) return;
       this.onDiagnostic(`Tunnel WebSocket error: ${/^[A-Z0-9_]{1,64}$/.test(err.code || '') ? err.code : 'WebSocket error'}`);
-      if (err.message && /Unexpected server response: 401/.test(err.message)) {
+      if (/^Unexpected server response: (401|403)$/.test(err.message)) {
         this.shouldReconnect = false;
         err.code = 'EUNAUTHORIZED';
+      } else if (err.message === 'Unexpected server response: 429') {
+        rateLimited = true;
+      } else if (['ENOTFOUND', 'EAI_AGAIN', 'ETIMEDOUT', 'ECONNREFUSED', 'ECONNRESET', 'ENETUNREACH', 'EHOSTUNREACH', 'EPIPE'].includes(err.code)
+        || err.message === 'Opening handshake has timed out'
+        || /^Unexpected server response: (502|503|504|522|523|524)$/.test(err.message)) {
+        ws.networkFailure = true;
       }
       this.onError(err);
     });
@@ -149,6 +177,10 @@ class TunnelClient {
 
   _handleControlMessage(msg) {
     if (!msg || typeof msg !== 'object' || Array.isArray(msg)) return;
+    if (!this.dataTransportSelected && msg.type !== MSG.TUNNEL_ASSIGNED && msg.type !== MSG.TUNNEL_ERROR && msg.type !== MSG.PING) return;
+    if (msg.type === MSG.TUNNEL_ASSIGNED && msg.tunnelType != null && msg.tunnelType !== this.tunnelType) {
+      msg = { type: MSG.TUNNEL_ERROR, message: 'Server assigned a different tunnel type.' };
+    }
     if (msg.type === MSG.TUNNEL_ASSIGNED && this.publicPort
       && (msg.tunnelType !== 'tcp' || msg.tcpPort !== this.publicPort || msg.tcpPortReserved !== true)) {
       msg = { type: MSG.TUNNEL_ERROR, message: 'Server did not confirm the reserved public TCP port. Update the server and check the access key reservation.' };
@@ -172,6 +204,9 @@ class TunnelClient {
     if (!receiveControl(this.ws, msg)) return;
     switch (msg.type) {
       case MSG.TUNNEL_ASSIGNED:
+        clearTimeout(this.ws.setupTimer);
+        this.connected = true;
+        this._watchServer(this.ws);
         this.reconnectAttempts = 0;
         this.subdomain = msg.subdomain;
         this.url = msg.url;
@@ -182,12 +217,21 @@ class TunnelClient {
           publishMode: msg.publishMode || this.publishMode,
           url: msg.url,
           tunnelType: msg.tunnelType,
+          usingFallback: this.useFallback,
           dataTransportVersion: this.dataTransportVersion,
           tcpResetAck: supportsTcpResetAck(this.ws),
         });
         break;
 
       case MSG.TUNNEL_ERROR:
+        // A broken link can leave our previous listener alive for up to three 30s heartbeat intervals.
+        if (msg.code === 'ETUNNELBUSY' && this.tunnelType === 'tcp' && this.url && !this.dataTransportSelected
+          && this.reconnectAttempts > 0 && this.reconnectAttempts <= 10) {
+          this.ws.retrySameRoute = true;
+          this.ws.tunnelFailure = 'Waiting for the previous TCP listener to close.';
+          this.ws.terminate();
+          break;
+        }
         this.shouldReconnect = false;
         if (this.ws && this.ws.readyState === this.ws.OPEN) {
           this.ws.close();
@@ -196,7 +240,7 @@ class TunnelClient {
         break;
 
       case MSG.TCP_CONNECT:
-        this._handleTcpConnect(msg.connId);
+        if (this.tunnelType === 'tcp') this._handleTcpConnect(msg.connId);
         break;
 
       case MSG.TCP_CLOSE:
@@ -208,7 +252,7 @@ class TunnelClient {
         break;
 
       case MSG.REQUEST_START:
-        this._handleRequestStart(msg);
+        if (this.tunnelType === 'http') this._handleRequestStart(msg);
         break;
 
       case MSG.STREAM_END:
@@ -467,19 +511,20 @@ class TunnelClient {
       this.serverSilenceTimer = null;
       if (this.ws === ws && ws.readyState === ws.OPEN && this.shouldReconnect) {
         ws.tunnelFailure = 'No server messages for 90 seconds; reconnecting.';
+        ws.networkFailure = true;
         ws.terminate();
       }
     }, 90000);
     this.serverSilenceTimer.unref?.();
   }
 
-  _reconnect() {
+  _reconnect(minDelay = 0) {
     if (!this.shouldReconnect || this.reconnectTimer) return;
     const cap = Math.min(
       1000 * Math.pow(2, Math.min(this.reconnectAttempts, 30)),
       this.maxReconnectDelay
     );
-    const delay = Math.floor(cap * (0.5 + Math.random() * 0.5));
+    const delay = minDelay + Math.floor(cap * (0.5 + Math.random() * 0.5));
     this.reconnectAttempts++;
 
     this.reconnectTimer = setTimeout(() => {
@@ -499,6 +544,7 @@ class TunnelClient {
     this._clearRequestStreams(new Error('Tunnel disconnected by client'));
     this._clearTcpSockets();
     if (this.ws) {
+      clearTimeout(this.ws.setupTimer);
       sendControl(this.ws, { type: MSG.TUNNEL_CLOSE });
       this.ws.close();
     }

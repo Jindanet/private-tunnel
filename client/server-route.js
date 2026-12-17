@@ -16,7 +16,7 @@ function probeOrigin(serverUrl, token, signal) {
   const transport = url.protocol === 'https:' ? https : http;
   return new Promise((resolve, reject) => {
     const req = transport.request(url, {
-      method: 'GET', agent: false, signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
+      method: 'GET', agent: false, rejectUnauthorized: true, signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
       headers: { 'x-ptunnel-route-check': '1', ...(token ? { Authorization: 'Bearer ' + token } : {}) },
     }, (res) => {
       resolve(res.statusCode === 204 ? originId(res.headers[ORIGIN_HEADER]) : null);

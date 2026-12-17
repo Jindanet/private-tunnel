@@ -149,7 +149,7 @@ async function checkTunnelConfigWithServer({
     };
 
     const ws = new WebSocket(buildAuthenticatedWebSocketUrl(serverUrl), {
-      headers: { Authorization: `Bearer ${token}` }, handshakeTimeout: 10000, maxPayload: 1024 * 1024,
+      headers: { Authorization: `Bearer ${token}` }, rejectUnauthorized: true, handshakeTimeout: 10000, maxPayload: 1024 * 1024,
     });
     const timeout = setTimeout(() => {
       finish({
